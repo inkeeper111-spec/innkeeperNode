@@ -5,30 +5,80 @@ import { fileURLToPath } from 'url';
 import ExcelJS from 'exceljs';
 import puppeteer from 'puppeteer';
 import { MonthlyPayroll } from '../../models/MonthlyPayroll.js';
+import { PayrollPayment } from '../../models/PayrollPayment.js';
 import { StaffSalary } from '../../models/StaffSalary.js';
 import { StaffProfile } from '../../models/StaffProfile.js';
 import { Hotel } from '../../models/Hotel.js';
+import { GlobalConfiguration } from '../../models/GlobalConfiguration.js';
 import {
   PayrollExportConfig,
   DEFAULT_EXPORT_FIELDS
 } from '../../models/PayrollExportConfig.js';
-import { runMonthlyPayroll, getPreviousSixMonthData } from '../../services/payroll/payrollProcess.js';
+import {
+  runMonthlyPayroll,
+  getPreviousSixMonthData,
+  getPeriodConfig,
+  pickEffectiveSalary
+} from '../../services/payroll/payrollProcess.js';
 import { getCutoffStatus } from '../../services/payroll/cutoff.js';
 import { SalaryAttendance } from '../../models/SalaryAttendance.js';
-import { summarizeAttendance } from '../../services/payroll/weekoffBuilder.js';
+import { validateBankDetails } from '../../services/payroll/payrollFormulas.js';
+import { generateReference } from '../../utils/reference.js';
+import { logAudit } from '../../services/auditService.js';
+import { ROLES } from '../../config/constants.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 
+const AUDIT_ENTITY = 'MonthlyPayroll';
+
+async function auditTransition(req, action, monthYear, details = {}) {
+  await logAudit({
+    hotelId: req.hotelId,
+    action,
+    entity: AUDIT_ENTITY,
+    entityId: monthYear,
+    details: { monthYear, ...details },
+    req
+  });
+}
+
+async function requirePeriodRows(hotelId, monthYear) {
+  const period = await getPeriodConfig(hotelId, monthYear);
+  if (!period) {
+    const err = new Error(`No payroll period found for ${monthYear}. Generate payroll first.`);
+    err.statusCode = 404;
+    throw err;
+  }
+  const count = await MonthlyPayroll.countDocuments({
+    hotelId,
+    monthYear,
+    isPeriodConfig: false
+  });
+  if (!count) {
+    const err = new Error(`No payroll records for ${monthYear}. Generate payroll first.`);
+    err.statusCode = 404;
+    throw err;
+  }
+  return period;
+}
+
 export const monthlyPayrollProcess = async (req, res, next) => {
   try {
-    const { monthYear } = req.body;
+    const { monthYear, staffIds, department, forceRegenerate } = req.body;
     if (!monthYear) {
       return res.status(400).json({ success: false, message: 'monthYear is required.' });
     }
     const result = await runMonthlyPayroll({
       hotelId: req.hotelId,
       monthYear,
-      userId: req.user._id
+      userId: req.user._id,
+      staffIds,
+      department,
+      forceRegenerate: !!forceRegenerate
+    });
+    await auditTransition(req, 'payroll.generate', monthYear, {
+      processed: result.processed,
+      warnings: result.warnings?.length || 0
     });
     res.json({
       success: true,
@@ -40,16 +90,467 @@ export const monthlyPayrollProcess = async (req, res, next) => {
       return res.status(err.statusCode).json({
         success: false,
         message: err.message,
-        code: err.code
+        code: err.code,
+        warnings: err.warnings
       });
     }
     next(err);
   }
 };
 
+export const submitPayroll = async (req, res, next) => {
+  try {
+    const { monthYear } = req.body;
+    if (!monthYear) {
+      return res.status(400).json({ success: false, message: 'monthYear is required.' });
+    }
+    const period = await requirePeriodRows(req.hotelId, monthYear);
+
+    if (period.workflowStatus === 'pending_approval') {
+      return res.json({
+        success: true,
+        message: 'Payroll already pending approval.',
+        data: period
+      });
+    }
+    if (!['draft', 'rejected'].includes(period.workflowStatus || 'draft')) {
+      return res.status(400).json({
+        success: false,
+        message: `Cannot submit payroll in status ${period.workflowStatus}.`
+      });
+    }
+
+    period.workflowStatus = 'pending_approval';
+    period.submittedBy = req.user._id;
+    period.submittedAt = new Date();
+    period.rejectionReason = '';
+    await period.save();
+
+    await MonthlyPayroll.updateMany(
+      { hotelId: req.hotelId, monthYear, isPeriodConfig: false },
+      { workflowStatus: 'pending_approval' }
+    );
+
+    await auditTransition(req, 'payroll.submit', monthYear);
+    res.json({ success: true, message: 'Payroll submitted for approval.', data: period });
+  } catch (err) {
+    if (err.statusCode) {
+      return res.status(err.statusCode).json({ success: false, message: err.message });
+    }
+    next(err);
+  }
+};
+
+export const approvePayroll = async (req, res, next) => {
+  try {
+    const { monthYear } = req.body;
+    if (!monthYear) {
+      return res.status(400).json({ success: false, message: 'monthYear is required.' });
+    }
+    const period = await requirePeriodRows(req.hotelId, monthYear);
+
+    // Idempotent
+    if (period.workflowStatus === 'approved' || period.workflowStatus === 'processing' || period.workflowStatus === 'paid') {
+      return res.json({
+        success: true,
+        message: 'Payroll already approved.',
+        data: period
+      });
+    }
+    if (period.workflowStatus !== 'pending_approval') {
+      return res.status(400).json({
+        success: false,
+        message: `Cannot approve payroll in status ${period.workflowStatus}. Submit first.`
+      });
+    }
+
+    period.workflowStatus = 'approved';
+    period.approvedBy = req.user._id;
+    period.approvedAt = new Date();
+    period.rejectionReason = '';
+    await period.save();
+
+    await MonthlyPayroll.updateMany(
+      { hotelId: req.hotelId, monthYear, isPeriodConfig: false },
+      { workflowStatus: 'approved' }
+    );
+
+    await auditTransition(req, 'payroll.approve', monthYear, { approvedBy: req.user._id });
+    res.json({ success: true, message: 'Payroll approved.', data: period });
+  } catch (err) {
+    if (err.statusCode) {
+      return res.status(err.statusCode).json({ success: false, message: err.message });
+    }
+    next(err);
+  }
+};
+
+export const rejectPayroll = async (req, res, next) => {
+  try {
+    const { monthYear, reason, rejectionReason } = req.body;
+    if (!monthYear) {
+      return res.status(400).json({ success: false, message: 'monthYear is required.' });
+    }
+    const why = String(reason || rejectionReason || '').trim();
+    if (!why) {
+      return res.status(400).json({ success: false, message: 'Rejection reason is required.' });
+    }
+    const period = await requirePeriodRows(req.hotelId, monthYear);
+
+    if (period.workflowStatus === 'rejected') {
+      return res.json({
+        success: true,
+        message: 'Payroll already rejected.',
+        data: period
+      });
+    }
+    if (period.workflowStatus !== 'pending_approval') {
+      return res.status(400).json({
+        success: false,
+        message: `Cannot reject payroll in status ${period.workflowStatus}.`
+      });
+    }
+
+    period.workflowStatus = 'rejected';
+    period.rejectionReason = why;
+    await period.save();
+
+    await MonthlyPayroll.updateMany(
+      { hotelId: req.hotelId, monthYear, isPeriodConfig: false },
+      { workflowStatus: 'rejected', rejectionReason: why }
+    );
+
+    await auditTransition(req, 'payroll.reject', monthYear, { reason: why });
+    res.json({ success: true, message: 'Payroll rejected.', data: period });
+  } catch (err) {
+    if (err.statusCode) {
+      return res.status(err.statusCode).json({ success: false, message: err.message });
+    }
+    next(err);
+  }
+};
+
+export const reprocessPayroll = async (req, res, next) => {
+  try {
+    const { monthYear } = req.body;
+    if (!monthYear) {
+      return res.status(400).json({ success: false, message: 'monthYear is required.' });
+    }
+    const period = await getPeriodConfig(req.hotelId, monthYear);
+    const status = period?.workflowStatus || 'draft';
+    if (!['draft', 'rejected'].includes(status)) {
+      return res.status(400).json({
+        success: false,
+        message: `Cannot reprocess payroll in status ${status}.`
+      });
+    }
+
+    const result = await runMonthlyPayroll({
+      hotelId: req.hotelId,
+      monthYear,
+      userId: req.user._id,
+      forceRegenerate: true
+    });
+    await auditTransition(req, 'payroll.reprocess', monthYear, { processed: result.processed });
+    res.json({
+      success: true,
+      message: 'Payroll regenerated as draft.',
+      data: result
+    });
+  } catch (err) {
+    if (err.statusCode) {
+      return res.status(err.statusCode).json({
+        success: false,
+        message: err.message,
+        code: err.code,
+        warnings: err.warnings
+      });
+    }
+    next(err);
+  }
+};
+
+export const processPayroll = async (req, res, next) => {
+  try {
+    const { monthYear } = req.body;
+    if (!monthYear) {
+      return res.status(400).json({ success: false, message: 'monthYear is required.' });
+    }
+    const period = await requirePeriodRows(req.hotelId, monthYear);
+    const config = await GlobalConfiguration.findOne({ hotelId: req.hotelId });
+
+    if (period.workflowStatus === 'processing' || period.workflowStatus === 'paid') {
+      return res.json({
+        success: true,
+        message: 'Payroll already in processing/paid state.',
+        data: period
+      });
+    }
+
+    const approvalRequired = config?.approvalRequired !== false;
+    if (approvalRequired && period.workflowStatus !== 'approved') {
+      return res.status(400).json({
+        success: false,
+        message: 'Payroll must be approved before processing.',
+        code: 'APPROVAL_REQUIRED'
+      });
+    }
+    if (!approvalRequired && !['approved', 'draft', 'pending_approval'].includes(period.workflowStatus)) {
+      return res.status(400).json({
+        success: false,
+        message: `Cannot process payroll in status ${period.workflowStatus}.`
+      });
+    }
+
+    period.workflowStatus = 'processing';
+    await period.save();
+    await MonthlyPayroll.updateMany(
+      { hotelId: req.hotelId, monthYear, isPeriodConfig: false },
+      { workflowStatus: 'processing' }
+    );
+
+    await auditTransition(req, 'payroll.process', monthYear);
+    res.json({ success: true, message: 'Payroll moved to processing.', data: period });
+  } catch (err) {
+    if (err.statusCode) {
+      return res.status(err.statusCode).json({ success: false, message: err.message });
+    }
+    next(err);
+  }
+};
+
+export const payPayroll = async (req, res, next) => {
+  try {
+    const { monthYear, staffId } = req.body;
+    if (!monthYear) {
+      return res.status(400).json({ success: false, message: 'monthYear is required.' });
+    }
+    const period = await requirePeriodRows(req.hotelId, monthYear);
+
+    if (!['processing', 'approved', 'paid'].includes(period.workflowStatus)) {
+      return res.status(400).json({
+        success: false,
+        message: 'Payroll must be approved or processing before payment.',
+        code: 'NOT_READY_FOR_PAYMENT'
+      });
+    }
+
+    const idempotencyKey = req.get('Idempotency-Key') || req.body.idempotencyKey || '';
+
+    if (idempotencyKey) {
+      const existingPay = await PayrollPayment.findOne({
+        hotelId: req.hotelId,
+        idempotencyKey
+      });
+      if (existingPay) {
+        return res.json({
+          success: true,
+          message: 'Payment already recorded (idempotent).',
+          data: {
+            payments: [existingPay],
+            period,
+            idempotent: true
+          }
+        });
+      }
+    }
+
+    const filter = {
+      hotelId: req.hotelId,
+      monthYear,
+      isPeriodConfig: false
+    };
+    if (staffId) filter.staffId = staffId;
+
+    const rows = await MonthlyPayroll.find(filter);
+    if (!rows.length) {
+      return res.status(404).json({ success: false, message: 'No payroll rows to pay.' });
+    }
+
+    // Already fully paid + same period paymentRef → idempotent
+    const allPaid = rows.every((r) => r.paymentStatus === 'paid' && r.paymentRef);
+    if (allPaid && !staffId) {
+      return res.json({
+        success: true,
+        message: 'Payroll already paid.',
+        data: {
+          payments: await PayrollPayment.find({ hotelId: req.hotelId, monthYear }),
+          period,
+          idempotent: true
+        }
+      });
+    }
+
+    const monthEnd = dayjs(`${monthYear}-01`).endOf('month').toDate();
+    const salaries = await StaffSalary.find({
+      hotelId: req.hotelId,
+      staffId: { $in: rows.map((r) => r.staffId) },
+      isActive: true
+    }).lean();
+
+    const payments = [];
+    const blocked = [];
+
+    for (const row of rows) {
+      if (row.paymentStatus === 'paid' && row.paymentRef) {
+        payments.push({
+          staffId: row.staffId,
+          status: 'paid',
+          transactionRef: row.paymentRef,
+          amount: row.netSalary,
+          idempotent: true
+        });
+        continue;
+      }
+
+      const sal = pickEffectiveSalary(salaries, row.staffId, monthEnd);
+      const bankCheck = validateBankDetails(sal?.bank);
+      if (!bankCheck.ok) {
+        blocked.push({
+          staffId: row.staffId,
+          message: bankCheck.message
+        });
+        continue;
+      }
+
+      const transactionRef = generateReference('PAY');
+      const payment = await PayrollPayment.create({
+        hotelId: req.hotelId,
+        monthYear,
+        staffId: row.staffId,
+        monthlyPayrollId: row._id,
+        amount: row.netSalary,
+        transactionRef,
+        status: 'paid',
+        bank: {
+          accountName: sal.bank.accountName || '',
+          accountNo: bankCheck.accountNo,
+          IFSC: bankCheck.IFSC
+        },
+        idempotencyKey: idempotencyKey || undefined,
+        paidAt: new Date(),
+        createdBy: req.user._id
+      });
+
+      row.paymentStatus = 'paid';
+      row.paymentRef = transactionRef;
+      row.paidAt = payment.paidAt;
+      row.workflowStatus = 'paid';
+      await row.save();
+      payments.push(payment);
+    }
+
+    if (blocked.length && !payments.filter((p) => !p.idempotent).length) {
+      return res.status(400).json({
+        success: false,
+        message: 'Payment blocked due to missing or invalid bank details.',
+        code: 'BANK_INVALID',
+        blocked
+      });
+    }
+
+    if (blocked.length) {
+      // Partial success
+      await auditTransition(req, 'payroll.pay.partial', monthYear, {
+        paid: payments.length,
+        blocked: blocked.length
+      });
+      return res.status(200).json({
+        success: true,
+        message: 'Partial payment completed. Some staff blocked.',
+        data: { payments, blocked, period }
+      });
+    }
+
+    const remaining = await MonthlyPayroll.countDocuments({
+      hotelId: req.hotelId,
+      monthYear,
+      isPeriodConfig: false,
+      paymentStatus: { $ne: 'paid' }
+    });
+
+    if (remaining === 0) {
+      period.workflowStatus = 'paid';
+      period.paidAt = new Date();
+      period.paymentRef = payments[0]?.transactionRef || period.paymentRef || generateReference('PAY');
+      await period.save();
+    } else if (period.workflowStatus !== 'processing') {
+      period.workflowStatus = 'processing';
+      await period.save();
+    }
+
+    await auditTransition(req, 'payroll.pay', monthYear, {
+      count: payments.length,
+      paymentRef: period.paymentRef
+    });
+
+    res.json({
+      success: true,
+      message: 'Salary payment recorded.',
+      data: { payments, period, blocked }
+    });
+  } catch (err) {
+    if (err.code === 11000) {
+      return res.json({
+        success: true,
+        message: 'Payment already recorded (duplicate key).',
+        data: { idempotent: true }
+      });
+    }
+    if (err.statusCode) {
+      return res.status(err.statusCode).json({ success: false, message: err.message });
+    }
+    next(err);
+  }
+};
+
+export const updatePayrollEarnings = async (req, res, next) => {
+  try {
+    const { monthYear, staffId, earnings, deductions, override } = req.body;
+    if (!monthYear || !staffId) {
+      return res.status(400).json({ success: false, message: 'monthYear and staffId are required.' });
+    }
+    const period = await getPeriodConfig(req.hotelId, monthYear);
+    const locked = ['approved', 'paid', 'processing'].includes(period?.workflowStatus);
+    if (locked && !override) {
+      return res.status(403).json({
+        success: false,
+        message: 'Cannot edit earnings when payroll is approved/paid unless override is set.'
+      });
+    }
+
+    const row = await MonthlyPayroll.findOne({
+      hotelId: req.hotelId,
+      monthYear,
+      staffId,
+      isPeriodConfig: false
+    });
+    if (!row) {
+      return res.status(404).json({ success: false, message: 'Payroll row not found.' });
+    }
+    if (earnings) row.earnings = earnings;
+    if (deductions) row.deductions = deductions;
+
+    const earnTotal = (row.earnings || []).reduce((s, e) => s + (Number(e.amount) || 0), 0);
+    const dedTotal = (row.deductions || []).reduce((s, d) => s + (Number(d.amount) || 0), 0);
+    row.grossSalary = Math.max(row.grossSalary || 0, earnTotal);
+    row.netSalary = Math.max(
+      0,
+      (row.grossSalary || 0)
+        - (row.pf || 0) - (row.esi || 0) - (row.professionTax || 0)
+        - dedTotal - (row.advancePayment || 0)
+    );
+    await row.save();
+    await auditTransition(req, 'payroll.edit', monthYear, { staffId, override: !!override });
+    res.json({ success: true, message: 'Payroll row updated.', data: row });
+  } catch (err) {
+    next(err);
+  }
+};
+
 export const getPayrollDetails = async (req, res, next) => {
   try {
-    const { monthYear } = req.query;
+    const { monthYear, department, staffId, paymentStatus } = req.query;
     if (!monthYear) {
       return res.status(400).json({ success: false, message: 'monthYear is required.' });
     }
@@ -59,19 +560,38 @@ export const getPayrollDetails = async (req, res, next) => {
       monthYear,
       isPeriodConfig: true
     });
-    const records = await MonthlyPayroll.find({
+
+    const filter = {
       hotelId: req.hotelId,
       monthYear,
       isPeriodConfig: false
-    })
+    };
+    if (staffId) filter.staffId = staffId;
+    if (paymentStatus) filter.paymentStatus = paymentStatus;
+
+    let records = await MonthlyPayroll.find(filter)
       .populate('staffId')
       .populate('userId', 'name email');
+
+    if (department) {
+      records = records.filter(
+        (r) => String(r.staffId?.department || '') === String(department)
+      );
+    }
 
     res.json({
       success: true,
       data: {
         monthYear,
         periodStatus: period?.payrollPeriodStatus || 'active',
+        workflowStatus: period?.workflowStatus || 'draft',
+        rejectionReason: period?.rejectionReason || '',
+        approvedBy: period?.approvedBy,
+        approvedAt: period?.approvedAt,
+        submittedBy: period?.submittedBy,
+        submittedAt: period?.submittedAt,
+        paidAt: period?.paidAt,
+        paymentRef: period?.paymentRef || '',
         cutoff,
         records,
         summary: {
@@ -179,23 +699,34 @@ export const upsertPayrollExportConfig = async (req, res, next) => {
   }
 };
 
-async function buildExportRows(hotelId, monthYear) {
-  const records = await MonthlyPayroll.find({
+async function buildExportRows(hotelId, { monthYear, department, staffId, paymentStatus }) {
+  const filter = {
     hotelId,
     monthYear,
     isPeriodConfig: false
-  })
+  };
+  if (staffId) filter.staffId = staffId;
+  if (paymentStatus) filter.paymentStatus = paymentStatus;
+
+  let records = await MonthlyPayroll.find(filter)
     .populate('staffId')
     .populate('userId', 'name email');
 
+  if (department) {
+    records = records.filter(
+      (r) => String(r.staffId?.department || '') === String(department)
+    );
+  }
+
   const salaries = await StaffSalary.find({ hotelId });
-  const salByStaff = new Map(salaries.map((s) => [String(s.staffId), s]));
+  const monthEnd = dayjs(`${monthYear}-01`).endOf('month').toDate();
 
   return records.map((r) => {
-    const sal = salByStaff.get(String(r.staffId?._id || r.staffId));
+    const sal = pickEffectiveSalary(salaries, r.staffId?._id || r.staffId, monthEnd);
     return {
       employeeId: r.staffId?.employeeId || '',
       name: r.userId?.name || '',
+      department: r.staffId?.department || '',
       monthYear: r.monthYear,
       present: r.present,
       leave: r.leave,
@@ -210,6 +741,8 @@ async function buildExportRows(hotelId, monthYear) {
       professionTax: r.professionTax,
       advancePayment: r.advancePayment,
       netSalary: r.netSalary,
+      paymentStatus: r.paymentStatus || 'unpaid',
+      paymentRef: r.paymentRef || '',
       accountNo: sal?.bank?.accountNo || '',
       IFSC: sal?.bank?.IFSC || '',
       accountName: sal?.bank?.accountName || '',
@@ -222,7 +755,7 @@ async function buildExportRows(hotelId, monthYear) {
 
 export const downloadPayrollExcel = async (req, res, next) => {
   try {
-    const { monthYear } = req.body;
+    const { monthYear, department, staffId, paymentStatus, fileType } = req.body || {};
     if (!monthYear) {
       return res.status(400).json({ success: false, message: 'monthYear is required.' });
     }
@@ -230,12 +763,16 @@ export const downloadPayrollExcel = async (req, res, next) => {
     if (!config) {
       config = { fields: DEFAULT_EXPORT_FIELDS, fileType: 'excel', isWithoutHeader: false };
     }
-    const rows = await buildExportRows(req.hotelId, monthYear);
+    const rows = await buildExportRows(req.hotelId, {
+      monthYear, department, staffId, paymentStatus
+    });
     const fields = (config.fields || DEFAULT_EXPORT_FIELDS)
       .filter((f) => f.isActive !== false)
       .sort((a, b) => (a.order || 0) - (b.order || 0));
 
-    if (config.fileType === 'txt') {
+    const exportType = fileType || config.fileType || 'excel';
+
+    if (exportType === 'txt') {
       const lines = [];
       if (!config.isWithoutHeader) lines.push(fields.map((f) => f.label).join('\t'));
       for (const row of rows) {
@@ -246,7 +783,7 @@ export const downloadPayrollExcel = async (req, res, next) => {
       return res.send(lines.join('\n'));
     }
 
-    if (config.fileType === 'pdf') {
+    if (exportType === 'pdf') {
       const html = `
         <html><head><style>
           body{font-family:Arial;font-size:11px}
@@ -257,7 +794,9 @@ export const downloadPayrollExcel = async (req, res, next) => {
         <table>
           <thead><tr>${fields.map((f) => `<th>${f.label}</th>`).join('')}</tr></thead>
           <tbody>
-            ${rows.map((row) => `<tr>${fields.map((f) => `<td>${row[f.key] ?? ''}</td>`).join('')}</tr>`).join('')}
+            ${rows.length
+    ? rows.map((row) => `<tr>${fields.map((f) => `<td>${row[f.key] ?? ''}</td>`).join('')}</tr>`).join('')
+    : `<tr><td colspan="${fields.length}">No records</td></tr>`}
           </tbody>
         </table></body></html>`;
       const browser = await puppeteer.launch({
@@ -282,6 +821,7 @@ export const downloadPayrollExcel = async (req, res, next) => {
     if (config.isWithoutHeader) {
       ws.spliceRows(1, 1);
     }
+    // Empty filter → headers only (no 500)
     rows.forEach((row) => ws.addRow(row));
     res.setHeader('Content-Type', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
     res.setHeader('Content-Disposition', `attachment; filename=payroll-${monthYear}.xlsx`);
@@ -294,11 +834,13 @@ export const downloadPayrollExcel = async (req, res, next) => {
 
 export const downloadPayrollExcelFullStructure = async (req, res, next) => {
   try {
-    const { monthYear } = req.body;
+    const { monthYear, department, staffId, paymentStatus } = req.body || {};
     if (!monthYear) {
       return res.status(400).json({ success: false, message: 'monthYear is required.' });
     }
-    const rows = await buildExportRows(req.hotelId, monthYear);
+    const rows = await buildExportRows(req.hotelId, {
+      monthYear, department, staffId, paymentStatus
+    });
     const earningTypes = [...new Set(rows.flatMap((r) => (r.earnings || []).map((e) => e.type)))];
     const deductionTypes = [...new Set(rows.flatMap((r) => (r.deductions || []).map((d) => d.type)))];
 
@@ -309,7 +851,7 @@ export const downloadPayrollExcelFullStructure = async (req, res, next) => {
       'Gross', 'Basic', 'Allowances', ...earningTypes.map((t) => `Earning:${t}`),
       'Leave Deduction', 'PF', 'ESI', 'Profession Tax',
       ...deductionTypes.map((t) => `Deduction:${t}`),
-      'Advance', 'Net Salary', 'Account Name', 'Account No', 'IFSC'
+      'Advance', 'Net Salary', 'Payment Status', 'Account Name', 'Account No', 'IFSC'
     ];
     ws.addRow(baseHeaders);
 
@@ -322,7 +864,7 @@ export const downloadPayrollExcelFullStructure = async (req, res, next) => {
         ...earningTypes.map((t) => earnMap[t] || 0),
         r.leaveDeduction, r.pf, r.esi, r.professionTax,
         ...deductionTypes.map((t) => dedMap[t] || 0),
-        r.advancePayment, r.netSalary, r.accountName, r.accountNo, r.IFSC
+        r.advancePayment, r.netSalary, r.paymentStatus, r.accountName, r.accountNo, r.IFSC
       ]);
     }
 
@@ -342,6 +884,34 @@ export const downloadPayslip = async (req, res, next) => {
       return res.status(400).json({ success: false, message: 'staffId and monthYear are required.' });
     }
 
+    const isAdmin = [ROLES.HOTEL_ADMIN, ROLES.SUPER_ADMIN].includes(req.user.role);
+    if (!isAdmin) {
+      const ownProfile = await StaffProfile.findOne({
+        hotelId: req.hotelId,
+        userId: req.user._id
+      });
+      if (!ownProfile || String(ownProfile._id) !== String(staffId)) {
+        return res.status(403).json({
+          success: false,
+          message: 'You can only download your own payslip.'
+        });
+      }
+    }
+
+    const period = await getPeriodConfig(req.hotelId, monthYear);
+    const config = await GlobalConfiguration.findOne({ hotelId: req.hotelId });
+    const wf = period?.workflowStatus || 'draft';
+    const allowedForStaff = ['approved', 'paid', 'processing'].includes(wf);
+    if (!isAdmin && !allowedForStaff) {
+      return res.status(403).json({
+        success: false,
+        message: 'Payslip is not available until payroll is approved.'
+      });
+    }
+    if (isAdmin && wf === 'draft' && config?.allowDraftPayslipView === false) {
+      // Admin can still view by default unless explicitly disabled — allow
+    }
+
     const record = await MonthlyPayroll.findOne({
       hotelId: req.hotelId,
       staffId,
@@ -356,7 +926,9 @@ export const downloadPayslip = async (req, res, next) => {
     }
 
     const hotel = await Hotel.findById(req.hotelId);
-    const salary = await StaffSalary.findOne({ hotelId: req.hotelId, staffId });
+    const monthEnd = dayjs(`${monthYear}-01`).endOf('month').toDate();
+    const salaries = await StaffSalary.find({ hotelId: req.hotelId, staffId, isActive: true }).lean();
+    const salary = pickEffectiveSalary(salaries, staffId, monthEnd);
     const templatePath = path.join(__dirname, '../../templates/payslip.ejs');
 
     const html = await ejs.renderFile(templatePath, {
@@ -402,7 +974,7 @@ export const getDashboardPayroll = async (req, res, next) => {
     });
     const profiles = await StaffProfile.countDocuments({
       hotelId: req.hotelId,
-      status: { $ne: 'terminated' }
+      status: { $nin: ['terminated', 'inactive'] }
     });
 
     const start = dayjs(`${prevMonth}-01`).startOf('month');

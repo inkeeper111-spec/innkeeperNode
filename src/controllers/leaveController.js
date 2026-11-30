@@ -1,8 +1,19 @@
 import dayjs from 'dayjs';
-import { Hotel, LeaveRequest, StaffProfile } from '../models/index.js';
+import { Hotel, LeaveRequest, StaffProfile, StaffLeave, StaffLeaveConfig } from '../models/index.js';
 import { ROLES } from '../config/constants.js';
 import { logAudit } from '../services/auditService.js';
 import { notifyRoles, notifyUsers } from '../services/notificationService.js';
+
+const LEAVE_TYPE_BALANCE_KEY = {
+  casual: 'CL',
+  sick: 'SL',
+  privilege: 'PL',
+  earned: 'EL',
+  cl: 'CL',
+  sl: 'SL',
+  pl: 'PL',
+  el: 'EL'
+};
 
 const isLeaveApprover = (user) => [ROLES.HOTEL_ADMIN, ROLES.SUPER_ADMIN].includes(user.role);
 
@@ -138,6 +149,14 @@ export const createLeaveRequest = async (req, res, next) => {
       });
     }
 
+    const staffProfile = await StaffProfile.findOne({ hotelId: req.hotelId, userId: req.user._id });
+    if (staffProfile && ['inactive', 'resigned', 'terminated'].includes(staffProfile.status)) {
+      return res.status(403).json({
+        success: false,
+        message: 'Leave requests are restricted for inactive or separated staff.'
+      });
+    }
+
     const start = dayjs(startDate);
     const end = dayjs(endDate);
     if (!start.isValid() || !end.isValid() || end.isBefore(start, 'day')) {
@@ -176,6 +195,46 @@ export const createLeaveRequest = async (req, res, next) => {
     }
 
     const totalDays = end.startOf('day').diff(start.startOf('day'), 'day') + 1;
+
+    const balanceKey = LEAVE_TYPE_BALANCE_KEY[String(leaveType || '').toLowerCase()];
+    if (balanceKey && staffProfile) {
+      const year = start.year();
+      const leaveConfig = await StaffLeaveConfig.findOne({ hotelId: req.hotelId, year });
+      if (leaveConfig) {
+        const allocated = Number(leaveConfig[balanceKey] || 0);
+        const usedAgg = await LeaveRequest.aggregate([
+          {
+            $match: {
+              hotelId: staffProfile.hotelId,
+              userId: req.user._id,
+              leaveType,
+              status: { $in: ['pending', 'approved'] },
+              startDate: {
+                $gte: dayjs().year(year).startOf('year').toDate(),
+                $lte: dayjs().year(year).endOf('year').toDate()
+              }
+            }
+          },
+          { $group: { _id: null, days: { $sum: '$totalDays' } } }
+        ]);
+        const used = usedAgg[0]?.days || 0;
+        const monthYear = start.format('YYYY-MM');
+        const monthly = await StaffLeave.findOne({
+          hotelId: req.hotelId,
+          staffId: staffProfile._id,
+          monthYear
+        });
+        const monthlyRemaining = monthly ? Number(monthly[balanceKey] ?? allocated) : allocated;
+        const remaining = Math.min(allocated - used, monthlyRemaining);
+        if (totalDays > remaining) {
+          return res.status(400).json({
+            success: false,
+            message: `Leave request exceeds available ${balanceKey} balance (${Math.max(0, remaining)} day(s) remaining).`
+          });
+        }
+      }
+    }
+
     const activeDates = Array.from({ length: totalDays }, (_, index) =>
       start.add(index, 'day').format('YYYY-MM-DD')
     );

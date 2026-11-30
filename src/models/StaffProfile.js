@@ -1,5 +1,12 @@
 import mongoose from 'mongoose';
 
+const staffDocumentSchema = new mongoose.Schema({
+  name: { type: String, required: true, trim: true },
+  type: { type: String, default: 'other', trim: true },
+  url: { type: String, required: true },
+  uploadedAt: { type: Date, default: Date.now }
+}, { _id: true });
+
 const staffProfileSchema = new mongoose.Schema({
   hotelId: {
     type: mongoose.Schema.Types.ObjectId,
@@ -15,16 +22,21 @@ const staffProfileSchema = new mongoose.Schema({
   },
   employeeId: {
     type: String,
-    required: true
+    required: true,
+    trim: true
   },
+  // Free-form string so custom departments work; seed known defaults in UI.
   department: {
     type: String,
-    enum: ['front_desk', 'housekeeping', 'restaurant', 'maintenance', 'management', 'accounts', 'security'],
+    required: true,
+    trim: true,
     default: 'front_desk'
   },
   designation: {
     type: String,
-    required: true
+    required: true,
+    trim: true,
+    maxlength: 80
   },
   salary: {
     type: Number,
@@ -44,16 +56,49 @@ const staffProfileSchema = new mongoose.Schema({
   },
   joiningDate: {
     type: Date,
+    required: true,
     default: Date.now
   },
+  address: {
+    type: String,
+    default: '',
+    trim: true,
+    maxlength: 300
+  },
   emergencyContact: {
-    name: String,
-    relation: String,
-    phone: String
+    name: { type: String, default: '', trim: true },
+    relation: { type: String, default: '', trim: true },
+    phone: { type: String, default: '', trim: true }
+  },
+  bank: {
+    accountName: { type: String, default: '', trim: true },
+    accountNo: { type: String, default: '', trim: true },
+    IFSC: { type: String, default: '', trim: true, uppercase: true }
+  },
+  documents: {
+    type: [staffDocumentSchema],
+    default: []
+  },
+  avatarUrl: {
+    type: String,
+    default: ''
+  },
+  resignationDate: {
+    type: Date,
+    default: null
+  },
+  terminationDate: {
+    type: Date,
+    default: null
+  },
+  terminationReason: {
+    type: String,
+    default: '',
+    trim: true
   },
   status: {
     type: String,
-    enum: ['active', 'on_leave', 'terminated'],
+    enum: ['active', 'inactive', 'on_leave', 'resigned', 'terminated'],
     default: 'active'
   }
 }, {
@@ -63,4 +108,3 @@ const staffProfileSchema = new mongoose.Schema({
 staffProfileSchema.index({ hotelId: 1, employeeId: 1 }, { unique: true });
 
 export const StaffProfile = mongoose.models.StaffProfile || mongoose.model('StaffProfile', staffProfileSchema);
-

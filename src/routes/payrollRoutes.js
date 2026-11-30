@@ -36,6 +36,7 @@ import {
   getStaffSalaryData,
   addStaffSalary,
   updateStaffSalary,
+  deleteStaffSalary,
   exportStaffTemplate,
   uploadStaffSalaryExcel,
   viewBulkUploadLogs,
@@ -55,6 +56,13 @@ import {
 } from '../controllers/payroll/advanceController.js';
 import {
   monthlyPayrollProcess,
+  submitPayroll,
+  approvePayroll,
+  rejectPayroll,
+  reprocessPayroll,
+  processPayroll,
+  payPayroll,
+  updatePayrollEarnings,
   getPayrollDetails,
   getPayrollByStaff,
   updatePayrollPeriodStatus,
@@ -109,6 +117,7 @@ router.post('/staff-salary/list', admin, getStaffSalaryData);
 router.get('/staff-salary', admin, getStaffSalaryData);
 router.post('/staff-salary', admin, addStaffSalary);
 router.put('/staff-salary/:id', admin, updateStaffSalary);
+router.delete('/staff-salary/:id', admin, deleteStaffSalary);
 router.get('/staff-salary/template', admin, exportStaffTemplate);
 router.post('/staff-salary/upload', admin, uploadExcel.single('file'), uploadStaffSalaryExcel);
 router.get('/staff-salary/upload-logs', admin, viewBulkUploadLogs);
@@ -128,8 +137,15 @@ router.post('/advances', admin, createAdvance);
 router.put('/advances/:id', admin, updateAdvance);
 router.delete('/advances/:id', admin, deleteAdvance);
 
-// Payroll run
+// Payroll run + workflow
 router.post('/run', admin, monthlyPayrollProcess);
+router.post('/submit', admin, submitPayroll);
+router.post('/approve', admin, approvePayroll);
+router.post('/reject', admin, rejectPayroll);
+router.post('/reprocess', admin, reprocessPayroll);
+router.post('/process', admin, processPayroll);
+router.post('/pay', admin, payPayroll);
+router.post('/edit', admin, updatePayrollEarnings);
 router.get('/details', admin, getPayrollDetails);
 router.get('/by-staff', admin, getPayrollByStaff);
 router.post('/period-status', admin, updatePayrollPeriodStatus);
@@ -142,6 +158,7 @@ router.post('/export-config', admin, upsertPayrollExportConfig);
 router.put('/export-config', admin, upsertPayrollExportConfig);
 router.post('/download-excel', admin, downloadPayrollExcel);
 router.post('/download-excel-full', admin, downloadPayrollExcelFullStructure);
-router.get('/payslip', admin, downloadPayslip);
+// Payslip: any authenticated tenant user (own slip enforced in controller)
+router.get('/payslip', downloadPayslip);
 
 export default router;

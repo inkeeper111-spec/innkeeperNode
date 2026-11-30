@@ -1,0 +1,124 @@
+﻿node.exe : npm warn Unknown env config "devdir". This will stop working in the next major version of npm. See `npm 
+help npmrc` for supported config options.
+At line:1 char:1
++ & "C:\Program Files\nodejs/node.exe" "C:\Program Files\nodejs/node_mo ...
++ ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+    + CategoryInfo          : NotSpecified: (npm warn Unknow...config options.:String) [], RemoteException
+    + FullyQualifiedErrorId : NativeCommandError
+ 
+
+ RUN  v3.2.7 C:/Users/ranjith/Documents/ink2/innkeeperNode
+
+(node:36340) [MONGOOSE] Warning: `errors` is a reserved schema pathname and may break some functionality. You are 
+allowed to use it, but use at your own risk. To disable this warning pass `suppressReservedKeysWarning` as a schema 
+option.
+(Use `node --trace-warnings ...` to show where the warning was created)
+(node:36340) [MONGOOSE] Warning: `errors` is a reserved schema pathname and may break some functionality. You are 
+allowed to use it, but use at your own risk. To disable this warning pass `suppressReservedKeysWarning` as a schema 
+option.
+stdout | src/test/payrollWorkflow.test.js
+[2026-11-30T09:40:03.209Z] [INFO]: Connected to in-memory MongoDB: mongodb://127.0.0.1:57253/?replicaSet=testset
+
+stderr | src/test/payrollWorkflow.test.js
+[2026-11-30T09:40:03.209Z] [WARN]: In-memory database is ephemeral. Set a reachable MONGODB_URI to persist data.
+
+stdout | src/test/payrollWorkflow.test.js
+[2026-11-30T09:40:03.210Z] [INFO]: Starting database seeding...
+
+stdout | src/test/payrollWorkflow.test.js
+[2026-11-30T09:40:04.987Z] [INFO]: Database seeding completed successfully!
+[2026-11-30T09:40:04.987Z] [INFO]: Credentials summary:
+[2026-11-30T09:40:04.987Z] [INFO]: Platform Super Admin: superadmin@grandstayhms.com / AdminPassword123!
+[2026-11-30T09:40:04.987Z] [INFO]: Hotel General Manager: admin@grandregal.com / HotelPassword123!
+[2026-11-30T09:40:04.987Z] [INFO]: Front Desk Reception: reception@grandregal.com / StaffPassword123!
+[2026-11-30T09:40:04.987Z] [INFO]: Restaurant Chef: chef@grandregal.com / StaffPassword123!
+[2026-11-30T09:40:04.987Z] [INFO]: Housekeeping: cleaning@grandregal.com / StaffPassword123!
+[2026-11-30T09:40:04.987Z] [INFO]: Maintenance: tech@grandregal.com / StaffPassword123!
+
+ Ô£ô src/test/payrollWorkflow.test.js (8 tests) 4099ms
+(node:36340) [MONGOOSE] Warning: `errors` is a reserved schema pathname and may break some functionality. You are 
+allowed to use it, but use at your own risk. To disable this warning pass `suppressReservedKeysWarning` as a schema 
+option.
+(node:36340) [MONGOOSE] Warning: `errors` is a reserved schema pathname and may break some functionality. You are 
+allowed to use it, but use at your own risk. To disable this warning pass `suppressReservedKeysWarning` as a schema 
+option.
+stdout | src/test/staffValidation.test.js
+[2026-11-30T09:40:07.600Z] [INFO]: Connected to in-memory MongoDB: mongodb://127.0.0.1:57454/?replicaSet=testset
+
+stderr | src/test/staffValidation.test.js
+[2026-11-30T09:40:07.601Z] [WARN]: In-memory database is ephemeral. Set a reachable MONGODB_URI to persist data.
+
+stdout | src/test/staffValidation.test.js
+[2026-11-30T09:40:07.601Z] [INFO]: Starting database seeding...
+
+stdout | src/test/staffValidation.test.js
+[2026-11-30T09:40:09.253Z] [INFO]: Database seeding completed successfully!
+[2026-11-30T09:40:09.253Z] [INFO]: Credentials summary:
+[2026-11-30T09:40:09.253Z] [INFO]: Platform Super Admin: superadmin@grandstayhms.com / AdminPassword123!
+[2026-11-30T09:40:09.253Z] [INFO]: Hotel General Manager: admin@grandregal.com / HotelPassword123!
+[2026-11-30T09:40:09.253Z] [INFO]: Front Desk Reception: reception@grandregal.com / StaffPassword123!
+[2026-11-30T09:40:09.253Z] [INFO]: Restaurant Chef: chef@grandregal.com / StaffPassword123!
+[2026-11-30T09:40:09.253Z] [INFO]: Housekeeping: cleaning@grandregal.com / StaffPassword123!
+[2026-11-30T09:40:09.253Z] [INFO]: Maintenance: tech@grandregal.com / StaffPassword123!
+
+ Ô£ô src/test/staffValidation.test.js (7 tests) 7616ms
+(node:36340) [MONGOOSE] Warning: `errors` is a reserved schema pathname and may break some functionality. You are 
+allowed to use it, but use at your own risk. To disable this warning pass `suppressReservedKeysWarning` as a schema 
+option.
+(node:36340) [MONGOOSE] Warning: `errors` is a reserved schema pathname and may break some functionality. You are 
+allowed to use it, but use at your own risk. To disable this warning pass `suppressReservedKeysWarning` as a schema 
+option.
+stdout | src/test/attendance.test.js
+[2026-11-30T09:40:15.770Z] [INFO]: Connected to in-memory MongoDB: mongodb://127.0.0.1:58789/?replicaSet=testset
+
+stderr | src/test/attendance.test.js
+[2026-11-30T09:40:15.770Z] [WARN]: In-memory database is ephemeral. Set a reachable MONGODB_URI to persist data.
+
+stdout | src/test/attendance.test.js
+[2026-11-30T09:40:15.770Z] [INFO]: Starting database seeding...
+
+stdout | src/test/attendance.test.js
+[2026-11-30T09:40:17.554Z] [INFO]: Database seeding completed successfully!
+[2026-11-30T09:40:17.554Z] [INFO]: Credentials summary:
+[2026-11-30T09:40:17.554Z] [INFO]: Platform Super Admin: superadmin@grandstayhms.com / AdminPassword123!
+[2026-11-30T09:40:17.554Z] [INFO]: Hotel General Manager: admin@grandregal.com / HotelPassword123!
+[2026-11-30T09:40:17.554Z] [INFO]: Front Desk Reception: reception@grandregal.com / StaffPassword123!
+[2026-11-30T09:40:17.554Z] [INFO]: Restaurant Chef: chef@grandregal.com / StaffPassword123!
+[2026-11-30T09:40:17.554Z] [INFO]: Housekeeping: cleaning@grandregal.com / StaffPassword123!
+[2026-11-30T09:40:17.554Z] [INFO]: Maintenance: tech@grandregal.com / StaffPassword123!
+
+ Ô£ô src/test/attendance.test.js (9 tests) 5060ms
+   Ô£ô Employee attendance punches > preserves optional hotel coordinates across partial settings updates  555ms
+(node:36340) [MONGOOSE] Warning: `errors` is a reserved schema pathname and may break some functionality. You are 
+allowed to use it, but use at your own risk. To disable this warning pass `suppressReservedKeysWarning` as a schema 
+option.
+(node:36340) [MONGOOSE] Warning: `errors` is a reserved schema pathname and may break some functionality. You are 
+allowed to use it, but use at your own risk. To disable this warning pass `suppressReservedKeysWarning` as a schema 
+option.
+stdout | src/test/leaveWorkflow.test.js
+[2026-11-30T09:40:21.196Z] [INFO]: Connected to in-memory MongoDB: mongodb://127.0.0.1:59012/?replicaSet=testset
+
+stderr | src/test/leaveWorkflow.test.js
+[2026-11-30T09:40:21.196Z] [WARN]: In-memory database is ephemeral. Set a reachable MONGODB_URI to persist data.
+
+stdout | src/test/leaveWorkflow.test.js
+[2026-11-30T09:40:21.196Z] [INFO]: Starting database seeding...
+
+stdout | src/test/leaveWorkflow.test.js
+[2026-11-30T09:40:22.769Z] [INFO]: Database seeding completed successfully!
+[2026-11-30T09:40:22.769Z] [INFO]: Credentials summary:
+[2026-11-30T09:40:22.769Z] [INFO]: Platform Super Admin: superadmin@grandstayhms.com / AdminPassword123!
+[2026-11-30T09:40:22.769Z] [INFO]: Hotel General Manager: admin@grandregal.com / HotelPassword123!
+[2026-11-30T09:40:22.769Z] [INFO]: Front Desk Reception: reception@grandregal.com / StaffPassword123!
+[2026-11-30T09:40:22.769Z] [INFO]: Restaurant Chef: chef@grandregal.com / StaffPassword123!
+[2026-11-30T09:40:22.769Z] [INFO]: Housekeeping: cleaning@grandregal.com / StaffPassword123!
+[2026-11-30T09:40:22.769Z] [INFO]: Maintenance: tech@grandregal.com / StaffPassword123!
+
+ Ô£ô src/test/leaveWorkflow.test.js (4 tests) 3925ms
+ Ô£ô src/test/payrollFormulas.test.js (10 tests) 7ms
+
+ Test Files  5 passed (5)
+      Tests  38 passed (38)
+   Start at  15:09:58
+   Duration  26.02s (transform 640ms, setup 0ms, collect 4.97s, tests 20.71s, environment 0ms, prepare 97ms)
+

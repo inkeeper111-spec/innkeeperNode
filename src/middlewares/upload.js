@@ -56,3 +56,44 @@ export const uploadExpenseReceipt = multer({
     cb(null, true);
   }
 });
+
+const staffUploadDir = path.join(process.cwd(), 'uploads', 'staff');
+fs.mkdirSync(staffUploadDir, { recursive: true });
+
+const staffDiskStorage = multer.diskStorage({
+  destination: (_req, _file, cb) => {
+    fs.mkdirSync(staffUploadDir, { recursive: true });
+    cb(null, staffUploadDir);
+  },
+  filename: (_req, file, cb) => {
+    const safeName = String(file.originalname || 'file')
+      .replace(/[^a-zA-Z0-9._-]/g, '_')
+      .slice(0, 120);
+    cb(null, `${Date.now()}_${safeName}`);
+  }
+});
+
+export const uploadStaffAvatar = multer({
+  storage: staffDiskStorage,
+  limits: { fileSize: 5 * 1024 * 1024 },
+  fileFilter: (_req, file, cb) => {
+    const ok =
+      ['image/jpeg', 'image/png', 'image/webp'].includes(file.mimetype) ||
+      /\.(jpe?g|png|webp)$/i.test(file.originalname || '');
+    if (!ok) return cb(new Error('Only JPEG, PNG, or WebP images are allowed for profile photos.'));
+    cb(null, true);
+  }
+});
+
+export const uploadStaffDocument = multer({
+  storage: staffDiskStorage,
+  limits: { fileSize: 10 * 1024 * 1024 },
+  fileFilter: (_req, file, cb) => {
+    const ok =
+      file.mimetype === 'application/pdf' ||
+      ['image/jpeg', 'image/png'].includes(file.mimetype) ||
+      /\.(pdf|jpe?g|png)$/i.test(file.originalname || '');
+    if (!ok) return cb(new Error('Only PDF, JPG, or PNG documents are allowed.'));
+    cb(null, true);
+  }
+});

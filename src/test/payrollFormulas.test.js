@@ -131,6 +131,37 @@ describe('payroll formulas', () => {
     expect(rows[2].payAmount).toBe(2000);
     expect(rows[2].payMonth).toBe('2026-03');
   });
+
+  it('applies overtimeRate × overtimeHours as additive earning', () => {
+    const result = computeStaffPayroll({
+      staffSalary: {
+        wages: 'M',
+        salary: 30000,
+        basic: 18000,
+        allowances: 0,
+        overtimeRate: 200,
+        earnings: [{ type: 'HRA', amount: 3000 }],
+        deductions: [],
+        pfEligible: 'N',
+        esiEligible: 'N'
+      },
+      taxConfig: { ...taxConfig, professionTax: { mode: 'FIXED', fixedAmount: 0 } },
+      attendanceSummary: {
+        payableDays: 30,
+        lop: 0,
+        daysInMonth: 30,
+        present: 22,
+        leave: 0,
+        weekOff: 4,
+        holiday: 4,
+        overtimeHours: 5
+      },
+      monthYear: '2026-01'
+    });
+    expect(result.overtimeAmount).toBe(1000);
+    expect(result.earnings.some((e) => e.type === 'overtime' && e.amount === 1000)).toBe(true);
+    expect(result.grossSalary).toBeCloseTo(31000, 1);
+  });
 });
 
 describe('attendance helpers', () => {

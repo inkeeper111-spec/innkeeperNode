@@ -12,7 +12,18 @@ export const getGlobalConfiguration = async (req, res, next) => {
 
 export const upsertGlobalConfiguration = async (req, res, next) => {
   try {
-    const { attendanceCutoffDay, payrollCutoffDay } = req.body;
+    const {
+      attendanceCutoffDay,
+      payrollCutoffDay,
+      workingDaysPerMonth,
+      weeklyOffDays,
+      defaultOvertimeRate,
+      approvalRequired,
+      allowDraftPayslipView,
+      paymentDate,
+      processingDate
+    } = req.body;
+
     if (!attendanceCutoffDay || !payrollCutoffDay) {
       return res.status(400).json({
         success: false,
@@ -28,9 +39,22 @@ export const upsertGlobalConfiguration = async (req, res, next) => {
       });
     }
 
+    const update = {
+      hotelId: req.hotelId,
+      attendanceCutoffDay: a,
+      payrollCutoffDay: p
+    };
+    if (workingDaysPerMonth !== undefined) update.workingDaysPerMonth = Number(workingDaysPerMonth) || 0;
+    if (weeklyOffDays !== undefined) update.weeklyOffDays = Array.isArray(weeklyOffDays) ? weeklyOffDays : [];
+    if (defaultOvertimeRate !== undefined) update.defaultOvertimeRate = Number(defaultOvertimeRate) || 0;
+    if (approvalRequired !== undefined) update.approvalRequired = !!approvalRequired;
+    if (allowDraftPayslipView !== undefined) update.allowDraftPayslipView = !!allowDraftPayslipView;
+    if (paymentDate !== undefined) update.paymentDate = paymentDate ? Number(paymentDate) : null;
+    if (processingDate !== undefined) update.processingDate = processingDate ? Number(processingDate) : null;
+
     const config = await GlobalConfiguration.findOneAndUpdate(
       { hotelId: req.hotelId },
-      { hotelId: req.hotelId, attendanceCutoffDay: a, payrollCutoffDay: p },
+      update,
       { upsert: true, new: true }
     );
 

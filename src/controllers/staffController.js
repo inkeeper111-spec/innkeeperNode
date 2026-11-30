@@ -10,6 +10,25 @@ import { logAudit } from '../services/auditService.js';
 import { notifyHotelOperations } from '../services/notificationService.js';
 import { validateAttendanceLocation } from '../services/attendanceGeofenceService.js';
 
+const EMAIL_REGEX = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+const NAME_REGEX = /^[A-Za-z][A-Za-z\s.'-]*$/;
+const IFSC_REGEX = /^[A-Z]{4}0[A-Z0-9]{6}$/i;
+const MAX_NAME = 100;
+const MAX_EMAIL = 120;
+const MAX_DESIGNATION = 80;
+const MAX_ADDRESS = 300;
+const MAX_FUTURE_JOINING_DAYS = 365;
+const INACTIVE_STATUSES = new Set(['inactive', 'resigned', 'terminated']);
+const STATUS_TRANSITIONS = {
+  active: ['inactive', 'on_leave', 'resigned', 'terminated'],
+  inactive: ['active', 'resigned', 'terminated'],
+  on_leave: ['active', 'inactive', 'resigned', 'terminated'],
+  resigned: ['active'],
+  terminated: ['active']
+};
+
+const trim = (value) => (typeof value === 'string' ? value.trim() : '');
+
 const calcHours = (checkInTime, checkOutTime) => {
   if (!checkInTime || !checkOutTime) return 0;
   const [ih, im] = String(checkInTime).split(':').map(Number);
@@ -19,6 +38,65 @@ const calcHours = (checkInTime, checkOutTime) => {
 };
 
 const nowTime = () => dayjs().format('HH:mm');
+
+const validateStaffName = (name) => {
+  const value = trim(name);
+  if (!value) return 'Employee name is required.';
+  if (value.length > MAX_NAME) return `Name must be at most ${MAX_NAME} characters.`;
+  if (/^\d+$/.test(value)) return 'Name cannot be digits only.';
+  if (!NAME_REGEX.test(value)) return 'Name may only contain letters, spaces, periods, apostrophes, and hyphens.';
+  return null;
+};
+
+const validateJoiningDate = (joiningDate) => {
+  if (joiningDate === undefined || joiningDate === null || joiningDate === '') {
+    return { error: 'Joining date is required.' };
+  }
+  const date = dayjs(joiningDate);
+  if (!date.isValid()) return { error: 'Joining date is invalid.' };
+  const maxFuture = dayjs().add(MAX_FUTURE_JOINING_DAYS, 'day').endOf('day');
+  if (date.isAfter(maxFuture)) {
+    return { error: `Joining date cannot be more than ${MAX_FUTURE_JOINING_DAYS} days in the future.` };
+  }
+  return { date: date.toDate() };
+};
+
+const validateBankFields = (bank = {}) => {
+  if (!bank || typeof bank !== 'object') return null;
+  const accountNo = trim(bank.accountNo);
+  const ifsc = trim(bank.IFSC || bank.ifsc);
+  if (accountNo && !/^\d{6,18}$/.test(accountNo)) {
+    return 'Bank account number must be 6–18 digits.';
+  }
+  if (ifsc && !IFSC_REGEX.test(ifsc)) {
+    return 'IFSC code is invalid.';
+  }
+  return null;
+};
+
+const normalizeBank = (bank = {}) => ({
+  accountName: trim(bank.accountName),
+  accountNo: trim(bank.accountNo),
+  IFSC: trim(bank.IFSC || bank.ifsc).toUpperCase()
+});
+
+const normalizeEmergencyContact = (contact = {}) => ({
+  name: trim(contact.name),
+  relation: trim(contact.relation),
+  phone: trim(contact.phone)
+});
+
+const assertEmploymentActive = async (hotelId, userId) => {
+  const profile = await StaffProfile.findOne({ hotelId, userId }).select('status');
+  if (profile && INACTIVE_STATUSES.has(profile.status)) {
+    return `Attendance is restricted for ${profile.status.replace(/_/g, ' ')} staff.`;
+  }
+  const user = await User.findById(userId).select('isActive');
+  if (user && user.isActive === false) {
+    return 'Attendance is restricted for inactive staff.';
+  }
+  return null;
+};
 
 const getLeaveAdjustedAttendanceCounts = async (hotelId, userId, records, start, end) => {
   let absent = records.filter((record) => record.status === 'absent').length;
@@ -56,26 +134,92 @@ const getLeaveAdjustedAttendanceCounts = async (hotelId, userId, records, start,
 // ─── Staff Directory ───────────────────────────────────────────────────────────
 export const getStaff = async (req, res, next) => {
   try {
-    const { department, status, search } = req.query;
+    const {
+      department,
+      designation,
+      status,
+      search,
+      joiningDateFrom,
+      joiningDateTo,
+      sortBy = 'createdAt',
+      sortOrder = 'desc',
+      page = 1,
+      limit = 50,
+      includeInactive
+    } = req.query;
+
     const filter = { hotelId: req.hotelId };
     if (department && department !== 'all') filter.department = department;
-    if (status && status !== 'all') filter.status = status;
+    if (designation && designation !== 'all') filter.designation = designation;
 
-    let staff = await StaffProfile.find(filter)
-      .populate('userId', 'name email role phone isActive')
-      .sort({ createdAt: -1 });
-
-    if (search) {
-      const q = search.toLowerCase();
-      staff = staff.filter(
-        (s) =>
-          s.userId?.name?.toLowerCase().includes(q) ||
-          s.userId?.email?.toLowerCase().includes(q) ||
-          s.employeeId?.toLowerCase().includes(q)
-      );
+    if (status && status !== 'all') {
+      filter.status = status;
+    } else if (includeInactive !== 'true') {
+      filter.status = { $nin: ['resigned', 'terminated'] };
     }
 
-    res.json({ success: true, data: staff });
+    if (joiningDateFrom || joiningDateTo) {
+      filter.joiningDate = {};
+      if (joiningDateFrom) filter.joiningDate.$gte = dayjs(joiningDateFrom).startOf('day').toDate();
+      if (joiningDateTo) filter.joiningDate.$lte = dayjs(joiningDateTo).endOf('day').toDate();
+    }
+
+    const allowedSort = {
+      name: 'userId.name',
+      joiningDate: 'joiningDate',
+      createdAt: 'createdAt'
+    };
+    const sortField = allowedSort[sortBy] || 'createdAt';
+    const sortDir = String(sortOrder).toLowerCase() === 'asc' ? 1 : -1;
+    const pageNum = Math.max(1, parseInt(page, 10) || 1);
+    const limitNum = Math.min(200, Math.max(1, parseInt(limit, 10) || 50));
+    const skip = (pageNum - 1) * limitNum;
+
+    let staffQuery = StaffProfile.find(filter).populate('userId', 'name email role phone isActive');
+
+    if (search) {
+      const q = String(search).trim();
+      const matchingUsers = await User.find({
+        hotelId: req.hotelId,
+        $or: [
+          { name: { $regex: q, $options: 'i' } },
+          { email: { $regex: q, $options: 'i' } }
+        ]
+      }).select('_id');
+      filter.$or = [
+        { employeeId: { $regex: q, $options: 'i' } },
+        { userId: { $in: matchingUsers.map((u) => u._id) } }
+      ];
+      staffQuery = StaffProfile.find(filter).populate('userId', 'name email role phone isActive');
+    }
+
+    if (sortField === 'userId.name') {
+      const all = await staffQuery.lean();
+      all.sort((a, b) => {
+        const an = (a.userId?.name || '').toLowerCase();
+        const bn = (b.userId?.name || '').toLowerCase();
+        return sortDir === 1 ? an.localeCompare(bn) : bn.localeCompare(an);
+      });
+      const total = all.length;
+      const staff = all.slice(skip, skip + limitNum);
+      return res.json({
+        success: true,
+        data: staff,
+        pagination: { total, page: pageNum, limit: limitNum, pages: Math.ceil(total / limitNum) || 1 }
+      });
+    }
+
+    const total = await StaffProfile.countDocuments(filter);
+    const staff = await staffQuery
+      .sort({ [sortField]: sortDir })
+      .skip(skip)
+      .limit(limitNum);
+
+    res.json({
+      success: true,
+      data: staff,
+      pagination: { total, page: pageNum, limit: limitNum, pages: Math.ceil(total / limitNum) || 1 }
+    });
   } catch (err) {
     next(err);
   }
@@ -139,44 +283,101 @@ export const getStaffById = async (req, res, next) => {
 
 export const createStaff = async (req, res, next) => {
   try {
-    const { name, email, password, role, phone, employeeId, department, designation, salary, joiningDate } = req.body;
+    const name = trim(req.body.name);
+    const email = trim(req.body.email).toLowerCase();
+    const phone = trim(req.body.phone);
+    const department = trim(req.body.department);
+    const designation = trim(req.body.designation);
+    const employeeId = trim(req.body.employeeId);
+    const address = trim(req.body.address);
+    const { password, role, salary, joiningDate } = req.body;
 
-    const existingUser = await User.findOne({ email: email.toLowerCase() });
+    const nameError = validateStaffName(name);
+    if (nameError) return res.status(400).json({ success: false, message: nameError });
+    if (!email) return res.status(400).json({ success: false, message: 'Email is required.' });
+    if (email.length > MAX_EMAIL) {
+      return res.status(400).json({ success: false, message: `Email must be at most ${MAX_EMAIL} characters.` });
+    }
+    if (!EMAIL_REGEX.test(email)) {
+      return res.status(400).json({ success: false, message: 'Email format is invalid.' });
+    }
+    if (!phone) return res.status(400).json({ success: false, message: 'Mobile number is required.' });
+    if (!department) return res.status(400).json({ success: false, message: 'Department is required.' });
+    if (!designation) return res.status(400).json({ success: false, message: 'Designation is required.' });
+    if (designation.length > MAX_DESIGNATION) {
+      return res.status(400).json({ success: false, message: `Designation must be at most ${MAX_DESIGNATION} characters.` });
+    }
+    if (!employeeId) return res.status(400).json({ success: false, message: 'Employee ID is required.' });
+    if (address && address.length > MAX_ADDRESS) {
+      return res.status(400).json({ success: false, message: `Address must be at most ${MAX_ADDRESS} characters.` });
+    }
+
+    const joining = validateJoiningDate(joiningDate);
+    if (joining.error) return res.status(400).json({ success: false, message: joining.error });
+
+    const bankError = validateBankFields(req.body.bank);
+    if (bankError) return res.status(400).json({ success: false, message: bankError });
+
+    const existingUser = await User.findOne({ email });
     if (existingUser) {
       return res.status(409).json({ success: false, message: 'A user with this email already exists.' });
     }
 
+    const duplicatePhone = await User.findOne({ hotelId: req.hotelId, phone });
+    if (duplicatePhone) {
+      return res.status(409).json({ success: false, message: 'A staff member with this mobile number already exists.' });
+    }
+
+    const duplicateEmployeeId = await StaffProfile.findOne({ hotelId: req.hotelId, employeeId });
+    if (duplicateEmployeeId) {
+      return res.status(409).json({ success: false, message: 'Employee ID already exists for this hotel.' });
+    }
+
     const user = await User.create({
       name,
-      email: email.toLowerCase(),
+      email,
       password: password || 'InnKeeper@2026',
       role: role || ROLES.RECEPTIONIST,
       hotelId: req.hotelId,
       propertyId: req.propertyId,
-      phone: phone || '',
+      phone,
       isActive: true,
       isEmailVerified: true
     });
 
-    const profile = await StaffProfile.create({
-      hotelId: req.hotelId,
-      userId: user._id,
-      employeeId: employeeId || `EMP-${Date.now().toString().slice(-5)}`,
-      department: department || 'front_desk',
-      designation: designation || 'Staff Member',
-      salary: Number(salary || 0),
-      basicSalary: Number(req.body.basicSalary || salary || 0),
-      allowances: Number(req.body.allowances || 0),
-      fixedDeductions: Number(req.body.fixedDeductions || 0),
-      joiningDate: joiningDate || new Date()
-    });
+    let profile;
+    try {
+      profile = await StaffProfile.create({
+        hotelId: req.hotelId,
+        userId: user._id,
+        employeeId,
+        department,
+        designation,
+        salary: Number(salary || 0),
+        basicSalary: Number(req.body.basicSalary || salary || 0),
+        allowances: Number(req.body.allowances || 0),
+        fixedDeductions: Number(req.body.fixedDeductions || 0),
+        joiningDate: joining.date,
+        address,
+        emergencyContact: normalizeEmergencyContact(req.body.emergencyContact),
+        bank: normalizeBank(req.body.bank),
+        avatarUrl: trim(req.body.avatarUrl),
+        status: 'active'
+      });
+    } catch (profileErr) {
+      await User.deleteOne({ _id: user._id });
+      if (profileErr.code === 11000) {
+        return res.status(409).json({ success: false, message: 'Employee ID already exists for this hotel.' });
+      }
+      throw profileErr;
+    }
 
     await logAudit({
       hotelId: req.hotelId,
       action: 'STAFF_CREATED',
       entity: 'StaffProfile',
       entityId: profile._id,
-      details: { name, employeeId: profile.employeeId, department },
+      details: { name, employeeId: profile.employeeId, department, designation, joiningDate: joining.date },
       req
     });
     await notifyHotelOperations({
@@ -196,35 +397,298 @@ export const createStaff = async (req, res, next) => {
       data: { user: { _id: user._id, name: user.name, email: user.email, role: user.role }, profile }
     });
   } catch (err) {
+    if (err.code === 11000) {
+      return res.status(409).json({ success: false, message: 'Duplicate staff record rejected.' });
+    }
     next(err);
   }
 };
 
 export const updateStaff = async (req, res, next) => {
   try {
-    const { name, phone, designation, department, salary, status, basicSalary, allowances, fixedDeductions } = req.body;
-
     const profile = await StaffProfile.findOne({ _id: req.params.id, hotelId: req.hotelId });
     if (!profile) return res.status(404).json({ success: false, message: 'Staff profile not found.' });
 
-    if (designation !== undefined) profile.designation = designation;
-    if (department  !== undefined) profile.department  = department;
-    if (salary      !== undefined) profile.salary      = Number(salary);
-    if (basicSalary !== undefined) profile.basicSalary = Number(basicSalary);
-    if (allowances  !== undefined) profile.allowances  = Number(allowances);
-    if (fixedDeductions !== undefined) profile.fixedDeductions = Number(fixedDeductions);
-    if (status      !== undefined) profile.status      = status;
-    await profile.save();
+    const oldSnapshot = {
+      status: profile.status,
+      department: profile.department,
+      designation: profile.designation,
+      email: undefined
+    };
 
-    // Update user record too
-    if (name !== undefined || phone !== undefined) {
-      await User.findByIdAndUpdate(profile.userId, {
-        ...(name  !== undefined && { name }),
-        ...(phone !== undefined && { phone })
-      });
+    const user = await User.findById(profile.userId);
+    if (!user) return res.status(404).json({ success: false, message: 'Staff user account not found.' });
+    oldSnapshot.email = user.email;
+
+    if (req.body.name !== undefined) {
+      const nameError = validateStaffName(req.body.name);
+      if (nameError) return res.status(400).json({ success: false, message: nameError });
+      user.name = trim(req.body.name);
     }
 
-    res.json({ success: true, message: 'Staff profile updated.', data: profile });
+    if (req.body.email !== undefined) {
+      const email = trim(req.body.email).toLowerCase();
+      if (!email) return res.status(400).json({ success: false, message: 'Email is required.' });
+      if (email.length > MAX_EMAIL) {
+        return res.status(400).json({ success: false, message: `Email must be at most ${MAX_EMAIL} characters.` });
+      }
+      if (!EMAIL_REGEX.test(email)) {
+        return res.status(400).json({ success: false, message: 'Email format is invalid.' });
+      }
+      if (email !== user.email) {
+        const existingEmail = await User.findOne({ email, _id: { $ne: user._id } });
+        if (existingEmail) {
+          return res.status(409).json({ success: false, message: 'A user with this email already exists.' });
+        }
+        user.email = email;
+      }
+    }
+
+    if (req.body.phone !== undefined) {
+      const phone = trim(req.body.phone);
+      if (!phone) return res.status(400).json({ success: false, message: 'Mobile number is required.' });
+      const duplicatePhone = await User.findOne({
+        hotelId: req.hotelId,
+        phone,
+        _id: { $ne: user._id }
+      });
+      if (duplicatePhone) {
+        return res.status(409).json({ success: false, message: 'A staff member with this mobile number already exists.' });
+      }
+      user.phone = phone;
+    }
+
+    if (req.body.designation !== undefined) {
+      const designation = trim(req.body.designation);
+      if (!designation) return res.status(400).json({ success: false, message: 'Designation is required.' });
+      if (designation.length > MAX_DESIGNATION) {
+        return res.status(400).json({ success: false, message: `Designation must be at most ${MAX_DESIGNATION} characters.` });
+      }
+      profile.designation = designation;
+    }
+
+    if (req.body.department !== undefined) {
+      const department = trim(req.body.department);
+      if (!department) return res.status(400).json({ success: false, message: 'Department is required.' });
+      profile.department = department;
+    }
+
+    if (req.body.employeeId !== undefined) {
+      const employeeId = trim(req.body.employeeId);
+      if (!employeeId) return res.status(400).json({ success: false, message: 'Employee ID is required.' });
+      if (employeeId !== profile.employeeId) {
+        const dup = await StaffProfile.findOne({
+          hotelId: req.hotelId,
+          employeeId,
+          _id: { $ne: profile._id }
+        });
+        if (dup) {
+          return res.status(409).json({ success: false, message: 'Employee ID already exists for this hotel.' });
+        }
+        profile.employeeId = employeeId;
+      }
+    }
+
+    if (req.body.joiningDate !== undefined) {
+      const joining = validateJoiningDate(req.body.joiningDate);
+      if (joining.error) return res.status(400).json({ success: false, message: joining.error });
+      profile.joiningDate = joining.date;
+    }
+
+    if (req.body.address !== undefined) {
+      const address = trim(req.body.address);
+      if (address.length > MAX_ADDRESS) {
+        return res.status(400).json({ success: false, message: `Address must be at most ${MAX_ADDRESS} characters.` });
+      }
+      profile.address = address;
+    }
+
+    if (req.body.emergencyContact !== undefined) {
+      profile.emergencyContact = normalizeEmergencyContact(req.body.emergencyContact);
+    }
+
+    if (req.body.bank !== undefined) {
+      const bankError = validateBankFields(req.body.bank);
+      if (bankError) return res.status(400).json({ success: false, message: bankError });
+      profile.bank = normalizeBank(req.body.bank);
+    }
+
+    if (req.body.avatarUrl !== undefined) profile.avatarUrl = trim(req.body.avatarUrl);
+    if (req.body.salary !== undefined) profile.salary = Number(req.body.salary);
+    if (req.body.basicSalary !== undefined) profile.basicSalary = Number(req.body.basicSalary);
+    if (req.body.allowances !== undefined) profile.allowances = Number(req.body.allowances);
+    if (req.body.fixedDeductions !== undefined) profile.fixedDeductions = Number(req.body.fixedDeductions);
+
+    if (req.body.resignationDate !== undefined) {
+      profile.resignationDate = req.body.resignationDate ? dayjs(req.body.resignationDate).toDate() : null;
+    }
+    if (req.body.terminationDate !== undefined) {
+      profile.terminationDate = req.body.terminationDate ? dayjs(req.body.terminationDate).toDate() : null;
+    }
+    if (req.body.terminationReason !== undefined) {
+      profile.terminationReason = trim(req.body.terminationReason);
+    }
+
+    const nextStatus = req.body.status !== undefined ? trim(req.body.status) : undefined;
+    if (nextStatus !== undefined && nextStatus !== profile.status) {
+      const allowed = STATUS_TRANSITIONS[profile.status] || [];
+      if (!allowed.includes(nextStatus)) {
+        return res.status(400).json({
+          success: false,
+          message: `Invalid status transition from ${profile.status} to ${nextStatus}.`
+        });
+      }
+
+      if (nextStatus === 'resigned') {
+        const resignationDate = req.body.resignationDate
+          ? dayjs(req.body.resignationDate)
+          : (profile.resignationDate ? dayjs(profile.resignationDate) : null);
+        if (!resignationDate || !resignationDate.isValid()) {
+          return res.status(400).json({ success: false, message: 'Resignation date is required when marking staff as resigned.' });
+        }
+        if (dayjs(profile.joiningDate).isAfter(resignationDate, 'day')) {
+          return res.status(400).json({ success: false, message: 'Resignation date cannot be before joining date.' });
+        }
+        profile.resignationDate = resignationDate.toDate();
+      }
+
+      if (nextStatus === 'terminated') {
+        const terminationDate = req.body.terminationDate
+          ? dayjs(req.body.terminationDate)
+          : (profile.terminationDate ? dayjs(profile.terminationDate) : null);
+        const terminationReason = trim(req.body.terminationReason || profile.terminationReason);
+        if (!terminationDate || !terminationDate.isValid()) {
+          return res.status(400).json({ success: false, message: 'Termination date is required when terminating staff.' });
+        }
+        if (!terminationReason) {
+          return res.status(400).json({ success: false, message: 'Termination reason is required when terminating staff.' });
+        }
+        if (dayjs(profile.joiningDate).isAfter(terminationDate, 'day')) {
+          return res.status(400).json({ success: false, message: 'Termination date cannot be before joining date.' });
+        }
+        profile.terminationDate = terminationDate.toDate();
+        profile.terminationReason = terminationReason;
+      }
+
+      profile.status = nextStatus;
+      user.isActive = !INACTIVE_STATUSES.has(nextStatus);
+    }
+
+    await user.save();
+    await profile.save();
+
+    await logAudit({
+      hotelId: req.hotelId,
+      action: nextStatus && nextStatus !== oldSnapshot.status ? 'STAFF_STATUS_CHANGED' : 'STAFF_UPDATED',
+      entity: 'StaffProfile',
+      entityId: profile._id,
+      details: {
+        old: oldSnapshot,
+        new: {
+          status: profile.status,
+          department: profile.department,
+          designation: profile.designation,
+          email: user.email
+        }
+      },
+      req
+    });
+
+    const populated = await StaffProfile.findById(profile._id)
+      .populate('userId', 'name email role phone isActive');
+
+    res.json({ success: true, message: 'Staff profile updated.', data: populated });
+  } catch (err) {
+    if (err.code === 11000) {
+      return res.status(409).json({ success: false, message: 'Duplicate staff record rejected.' });
+    }
+    next(err);
+  }
+};
+
+export const uploadStaffAvatar = async (req, res, next) => {
+  try {
+    const profile = await StaffProfile.findOne({ _id: req.params.id, hotelId: req.hotelId });
+    if (!profile) return res.status(404).json({ success: false, message: 'Staff profile not found.' });
+    if (!req.file) {
+      return res.status(400).json({ success: false, message: 'Profile image file is required.' });
+    }
+
+    profile.avatarUrl = `/uploads/staff/${req.file.filename}`;
+    await profile.save();
+
+    await logAudit({
+      hotelId: req.hotelId,
+      action: 'STAFF_AVATAR_UPLOADED',
+      entity: 'StaffProfile',
+      entityId: profile._id,
+      details: { avatarUrl: profile.avatarUrl },
+      req
+    });
+
+    res.json({ success: true, message: 'Profile image uploaded.', data: profile });
+  } catch (err) {
+    next(err);
+  }
+};
+
+export const uploadStaffDocument = async (req, res, next) => {
+  try {
+    const profile = await StaffProfile.findOne({ _id: req.params.id, hotelId: req.hotelId });
+    if (!profile) return res.status(404).json({ success: false, message: 'Staff profile not found.' });
+    if (!req.file) {
+      return res.status(400).json({ success: false, message: 'Document file is required.' });
+    }
+
+    const doc = {
+      name: trim(req.body.name) || req.file.originalname || 'Document',
+      type: trim(req.body.type) || 'other',
+      url: `/uploads/staff/${req.file.filename}`,
+      uploadedAt: new Date()
+    };
+    profile.documents.push(doc);
+    await profile.save();
+
+    await logAudit({
+      hotelId: req.hotelId,
+      action: 'STAFF_DOCUMENT_UPLOADED',
+      entity: 'StaffProfile',
+      entityId: profile._id,
+      details: { document: doc },
+      req
+    });
+
+    res.status(201).json({
+      success: true,
+      message: 'Document uploaded.',
+      data: profile.documents[profile.documents.length - 1]
+    });
+  } catch (err) {
+    next(err);
+  }
+};
+
+export const deleteStaffDocument = async (req, res, next) => {
+  try {
+    const profile = await StaffProfile.findOne({ _id: req.params.id, hotelId: req.hotelId });
+    if (!profile) return res.status(404).json({ success: false, message: 'Staff profile not found.' });
+
+    const doc = profile.documents.id(req.params.docId);
+    if (!doc) return res.status(404).json({ success: false, message: 'Document not found.' });
+
+    doc.deleteOne();
+    await profile.save();
+
+    await logAudit({
+      hotelId: req.hotelId,
+      action: 'STAFF_DOCUMENT_DELETED',
+      entity: 'StaffProfile',
+      entityId: profile._id,
+      details: { documentId: req.params.docId },
+      req
+    });
+
+    res.json({ success: true, message: 'Document deleted.', data: profile.documents });
   } catch (err) {
     next(err);
   }
@@ -367,6 +831,11 @@ export const recordAttendance = async (req, res, next) => {
       return res.status(404).json({ success: false, message: 'Employee not found for this hotel.' });
     }
 
+    const inactiveReason = await assertEmploymentActive(req.hotelId, attendanceUserId);
+    if (inactiveReason) {
+      return res.status(403).json({ success: false, message: inactiveReason });
+    }
+
     const attendanceDate = dayjs(date || new Date()).startOf('day').toDate();
     const approvedLeave = await getLeaveAttendanceForDate(req.hotelId, [attendanceUserId], attendanceDate);
     const leaveType = approvedLeave.get(String(attendanceUserId));
@@ -385,23 +854,38 @@ export const recordAttendance = async (req, res, next) => {
         }
       });
     }
-    const attendanceStatus = status || 'present';
 
-    // Upsert — if record for this user+date already exists, update it
-    const record = await Attendance.findOneAndUpdate(
-      { hotelId: req.hotelId, userId: attendanceUserId, date: attendanceDate },
-      {
-        hotelId: req.hotelId,
-        userId:  attendanceUserId,
-        date:    attendanceDate,
-        checkInTime:  checkInTime  || '09:00',
-        checkOutTime: checkOutTime || '',
-        workingHours: calcHours(checkInTime || '09:00', checkOutTime || ''),
-        status:  attendanceStatus,
-        notes:   notes || ''
-      },
-      { upsert: true, new: true, setDefaultsOnInsert: true }
-    );
+    const existing = await Attendance.findOne({
+      hotelId: req.hotelId,
+      userId: attendanceUserId,
+      date: attendanceDate
+    });
+    if (existing) {
+      return res.status(409).json({
+        success: false,
+        message: 'Attendance already recorded for this employee on this date.'
+      });
+    }
+
+    const attendanceStatus = status || 'present';
+    let attendanceNotes = notes || '';
+    if (checkOutTime && checkInTime) {
+      const hours = calcHours(checkInTime, checkOutTime);
+      if (hours > 0 && hours < 5 && !attendanceNotes) {
+        attendanceNotes = 'Early departure';
+      }
+    }
+
+    const record = await Attendance.create({
+      hotelId: req.hotelId,
+      userId: attendanceUserId,
+      date: attendanceDate,
+      checkInTime: checkInTime || (attendanceStatus === 'absent' ? '' : '09:00'),
+      checkOutTime: checkOutTime || '',
+      workingHours: calcHours(checkInTime || '09:00', checkOutTime || ''),
+      status: attendanceStatus,
+      notes: attendanceNotes
+    });
 
     await logAudit({
       hotelId: req.hotelId,
@@ -413,6 +897,12 @@ export const recordAttendance = async (req, res, next) => {
     });
     res.status(201).json({ success: true, data: record });
   } catch (err) {
+    if (err.code === 11000) {
+      return res.status(409).json({
+        success: false,
+        message: 'Attendance already recorded for this employee on this date.'
+      });
+    }
     next(err);
   }
 };
@@ -886,6 +1376,11 @@ export const checkIn = async (req, res, next) => {
       return reject(status, locationValidation.failureReason);
     }
 
+    const inactiveReason = await assertEmploymentActive(req.hotelId, req.user._id);
+    if (inactiveReason) {
+      return reject(403, inactiveReason);
+    }
+
     const timestamp = new Date();
     const attendanceDate = dayjs(timestamp).startOf('day').toDate();
     const time = dayjs(timestamp).format('HH:mm');
@@ -996,6 +1491,7 @@ export const checkOut = async (req, res, next) => {
     };
     if (workingHours > 0 && workingHours < 5 && record.status === 'present') {
       updates.status = 'half_day';
+      updates.notes = record.notes || 'Early departure';
     }
     const updatedRecord = await Attendance.findOneAndUpdate(
       { _id: record._id, checkOutAt: null },

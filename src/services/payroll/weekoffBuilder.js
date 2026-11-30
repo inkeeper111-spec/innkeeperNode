@@ -17,7 +17,7 @@ export function dayName(date) {
  * Build map of YYYY-MM-DD -> 'W' | 'H' for a staff month.
  * Week-off wins over holiday.
  */
-export function buildWHMap({ monthYear, weekOffCategory, holidays = [], joiningDate }) {
+export function buildWHMap({ monthYear, weekOffCategory, holidays = [], joiningDate, resignationDate }) {
   const start = dayjs(`${monthYear}-01`).startOf('month');
   const end = start.endOf('month');
   const holidaySet = new Set(
@@ -32,6 +32,10 @@ export function buildWHMap({ monthYear, weekOffCategory, holidays = [], joiningD
       map[key] = 'L'; // pre-join = LOP (caller may override)
       continue;
     }
+    if (resignationDate && d.isAfter(dayjs(resignationDate), 'day')) {
+      map[key] = 'L'; // post-resign = LOP / unpaid
+      continue;
+    }
     const weekKey = `week${weekOfMonth(d)}`;
     const offs = (weekOff[weekKey] || []).map((x) => String(x).toUpperCase());
     if (offs.includes(dayName(d))) {
@@ -44,11 +48,13 @@ export function buildWHMap({ monthYear, weekOffCategory, holidays = [], joiningD
 }
 
 /**
- * Seed attendance rows for days that have W/H (or L for pre-join).
+ * Seed attendance rows for days that have W/H (or L for pre-join / post-resign).
  * Does not overwrite existing statuses.
  */
-export function seedAttendanceRows({ monthYear, staffId, userId, hotelId, weekOffCategory, holidays, joiningDate }) {
-  const map = buildWHMap({ monthYear, weekOffCategory, holidays, joiningDate });
+export function seedAttendanceRows({
+  monthYear, staffId, userId, hotelId, weekOffCategory, holidays, joiningDate, resignationDate
+}) {
+  const map = buildWHMap({ monthYear, weekOffCategory, holidays, joiningDate, resignationDate });
   const start = dayjs(`${monthYear}-01`).startOf('month');
   const end = start.endOf('month');
   const rows = [];
@@ -68,7 +74,7 @@ export function seedAttendanceRows({ monthYear, staffId, userId, hotelId, weekOf
   return rows;
 }
 
-export function summarizeAttendance(rows, monthYear, joiningDate) {
+export function summarizeAttendance(rows, monthYear, joiningDate, resignationDate) {
   const start = dayjs(`${monthYear}-01`).startOf('month');
   const daysInMonth = start.daysInMonth();
   const byDate = new Map(
@@ -80,6 +86,7 @@ export function summarizeAttendance(rows, monthYear, joiningDate) {
   let lop = 0;
   let weekOff = 0;
   let holiday = 0;
+  let overtimeHours = 0;
   const paidLeave = new Set(['EL', 'PL', 'SL', 'CL']);
 
   for (let day = 1; day <= daysInMonth; day += 1) {
@@ -88,6 +95,9 @@ export function summarizeAttendance(rows, monthYear, joiningDate) {
     let status = byDate.get(key);
 
     if (joiningDate && d.isBefore(dayjs(joiningDate), 'day')) {
+      status = 'L';
+    }
+    if (resignationDate && d.isAfter(dayjs(resignationDate), 'day')) {
       status = 'L';
     }
     if (!status) {
@@ -103,8 +113,14 @@ export function summarizeAttendance(rows, monthYear, joiningDate) {
     else lop += 1;
   }
 
+  for (const r of rows || []) {
+    if (Number(r.overtimeHours) > 0) overtimeHours += Number(r.overtimeHours);
+  }
+
   const payableDays = present + leave + weekOff + holiday;
-  return { present, leave, lop, weekOff, holiday, payableDays, daysInMonth };
+  return {
+    present, leave, lop, weekOff, holiday, payableDays, daysInMonth, overtimeHours
+  };
 }
 
 export function countLeaveByType(rows) {

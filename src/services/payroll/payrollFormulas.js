@@ -40,10 +40,14 @@ export function validateBasicPercent(taxConfig, salary, basic) {
 export function computeStaffPayroll({
   staffSalary,
   taxConfig,
-  attendanceSummary
+  attendanceSummary,
+  monthYear,
+  defaultOvertimeRate = 0
 }) {
   const wages = staffSalary.wages || 'M';
-  const { payableDays, lop, daysInMonth, present, leave, weekOff, holiday } = attendanceSummary;
+  const {
+    payableDays, lop, daysInMonth, present, leave, weekOff, holiday, overtimeHours = 0
+  } = attendanceSummary;
 
   const oneDaySalary = dailyRate(staffSalary.salary, wages, daysInMonth);
   const oneDayBasic = dailyRate(staffSalary.basic, wages, daysInMonth);
@@ -53,10 +57,48 @@ export function computeStaffPayroll({
   const basicSalary = round2(oneDayBasic * payableDays);
   const allowanceSalary = round2(oneDayAllowance * payableDays);
 
-  const earnings = (staffSalary.earnings || []).map((e) => ({
-    type: e.type,
-    amount: round2(dailyRate(e.amount, wages, daysInMonth) * payableDays)
-  }));
+  const earnings = [];
+  let additiveEarnings = 0;
+
+  for (const e of staffSalary.earnings || []) {
+    const type = String(e.type || '').toLowerCase();
+    // overtime_rate metadata is informational; OT computed from hours × rate
+    if (type === 'overtime_rate') continue;
+
+    if (type === 'one_time' || type === 'one-time') {
+      if (e.monthYear && monthYear && e.monthYear !== monthYear) continue;
+      const amt = round2(Number(e.amount) || 0);
+      earnings.push({ type: e.type, amount: amt });
+      additiveEarnings += amt;
+      continue;
+    }
+    if (['bonus', 'incentive', 'commission', 'arrears'].includes(type)) {
+      const amt = round2(Number(e.amount) || 0);
+      earnings.push({ type: e.type, amount: amt });
+      additiveEarnings += amt;
+      continue;
+    }
+    if (type === 'overtime') {
+      const amt = round2(Number(e.amount) || 0);
+      earnings.push({ type: e.type, amount: amt });
+      additiveEarnings += amt;
+      continue;
+    }
+    // Component breakdown (HRA, transport, food, etc.) — informational / already in salary
+    earnings.push({
+      type: e.type,
+      amount: round2(dailyRate(e.amount, wages, daysInMonth) * payableDays)
+    });
+  }
+
+  const otRate = Number(staffSalary.overtimeRate) || Number(defaultOvertimeRate) || 0;
+  const otHours = Number(overtimeHours) || 0;
+  let overtimeAmount = 0;
+  if (otHours > 0 && otRate > 0) {
+    overtimeAmount = round2(otHours * otRate);
+    earnings.push({ type: 'overtime', amount: overtimeAmount });
+    additiveEarnings += overtimeAmount;
+  }
 
   // Custom deductions: fixed monthly (NOT prorated)
   const deductions = (staffSalary.deductions || []).map((d) => ({
@@ -76,8 +118,10 @@ export function computeStaffPayroll({
   const customDeductionTotal = deductions.reduce((s, d) => s + d.amount, 0);
 
   // leaveDeduction is informational only — LOP already reduced payableDays
+  // Additive extras (bonus/OT/etc.) increase pay; component earnings are breakdown only
+  const reportedGross = round2(grossSalary + additiveEarnings);
   let remainingSalary = round2(
-    grossSalary - (pf + esi + professionTax + customDeductionTotal)
+    reportedGross - (pf + esi + professionTax + customDeductionTotal)
   );
 
   return {
@@ -86,7 +130,7 @@ export function computeStaffPayroll({
     lop,
     weekOff,
     holiday,
-    grossSalary,
+    grossSalary: reportedGross,
     basicSalary,
     allowanceSalary,
     earnings,
@@ -96,7 +140,9 @@ export function computeStaffPayroll({
     esi,
     professionTax,
     remainingSalary,
-    netBeforeAdvance: remainingSalary
+    netBeforeAdvance: remainingSalary,
+    overtimeAmount,
+    additiveEarnings
   };
 }
 
@@ -184,4 +230,22 @@ export function nextMonthYear(monthYear) {
   const nm = m === 12 ? 1 : m + 1;
   const ny = m === 12 ? y + 1 : y;
   return `${ny}-${String(nm).padStart(2, '0')}`;
+}
+
+/** IFSC: 4 letters + 0 + 6 alphanumeric */
+export const IFSC_REGEX = /^[A-Z]{4}0[A-Z0-9]{6}$/;
+
+export function validateBankDetails(bank) {
+  if (!bank || !bank.accountNo || !bank.IFSC) {
+    return { ok: false, message: 'Bank account number and IFSC are required.' };
+  }
+  const accountNo = String(bank.accountNo).replace(/\s/g, '');
+  const ifsc = String(bank.IFSC).toUpperCase().trim();
+  if (!/^\d{9,18}$/.test(accountNo)) {
+    return { ok: false, message: 'Account number must be 9–18 digits.' };
+  }
+  if (!IFSC_REGEX.test(ifsc)) {
+    return { ok: false, message: 'Invalid IFSC format. Expected e.g. SBIN0001234.' };
+  }
+  return { ok: true, accountNo, IFSC: ifsc };
 }
