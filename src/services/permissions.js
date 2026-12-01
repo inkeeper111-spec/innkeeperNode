@@ -30,6 +30,8 @@ export const PERMISSION_MODULES = [
   { key: 'restaurant_recipes', label: 'Recipe Management', paths: ['/inventory/recipes'] },
   { key: 'food_production', label: 'Food Production & Closing', paths: ['/inventory/production', '/inventory/usage'] },
   { key: 'storage_locations', label: 'Storage Locations', paths: ['/inventory/storage-locations', '/inventory/storage-location-types', '/inventory/locations'] },
+  { key: 'room_inventory', label: 'Room-Wise Inventory', paths: ['/room-inventory'] },
+  { key: 'assets', label: 'Asset Management', paths: ['/assets'] },
   { key: 'maintenance', label: 'Maintenance', paths: ['/maintenance'] },
   { key: 'expenses', label: 'Expenses', paths: ['/expenses'] },
   { key: 'staff', label: 'Staff Directory', paths: ['/staff/assignees'] },
@@ -74,6 +76,7 @@ export const DEFAULT_ROLE_PERMISSIONS = {
       'reservations:view:create:update', 'rooms:view',
       'guests:view:create:update', 'billing:view:create:update',
       'housekeeping:view:create:update', 'notifications:view:update',
+      'room_inventory:view', 'assets:view', 'maintenance:view:create',
       'leave:view:create:update', 'staff:view',
       'staff_self:view:create:update'
     ),
@@ -187,7 +190,9 @@ export const DEFAULT_ROLE_PERMISSIONS = {
     ...permissionsFor(
       'housekeeping:view:create:update', 'rooms:view',
       'inventory:view:create',
-      'maintenance:view', 'notifications:view:update',
+      'room_inventory:view:create:update',
+      'assets:view',
+      'maintenance:view:create', 'notifications:view:update',
       'leave:view:create:update', 'staff:view',
       'staff_self:view:create:update'
     )
@@ -196,6 +201,9 @@ export const DEFAULT_ROLE_PERMISSIONS = {
     ...permissionsFor(
       'maintenance:view:create:update',
       'inventory:view:create',
+      'room_inventory:view',
+      'assets:view:update',
+      'rooms:view',
       'notifications:view:update', 'leave:view:create:update',
       'staff:view', 'staff_self:view:create:update'
     )

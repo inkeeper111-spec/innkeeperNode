@@ -85,7 +85,12 @@ const housekeepingTaskSchema = new mongoose.Schema({
     type: mongoose.Schema.Types.ObjectId,
     ref: 'User'
   },
-  inspectedAt: Date
+  inspectedAt: Date,
+  inspectionId: {
+    type: mongoose.Schema.Types.ObjectId,
+    ref: 'RoomInspection',
+    default: null
+  }
 }, {
   timestamps: true,
   optimisticConcurrency: true

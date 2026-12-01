@@ -176,6 +176,8 @@ export const requireTenant = async (req, res, next) => {
     housekeeping: 'housekeeping',
     restaurant: 'restaurant',
     inventory: 'inventory',
+    'room-inventory': ['inventory', 'housekeeping'],
+    assets: ['maintenance', 'inventory'],
     expenses: 'expenses',
     maintenance: 'maintenance',
     staff: 'staff',

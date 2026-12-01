@@ -132,7 +132,10 @@ export const MAINTENANCE_STATUS = {
   ASSIGNED: 'assigned',
   REJECTED: 'rejected',
   IN_PROGRESS: 'in_progress',
+  WAITING_FOR_PARTS: 'waiting_for_parts',
   ON_HOLD: 'on_hold',
+  PENDING_VERIFICATION: 'pending_verification',
+  COMPLETED: 'completed',
   RESOLVED: 'resolved',
   CLOSED: 'closed'
 };

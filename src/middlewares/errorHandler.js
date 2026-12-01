@@ -25,6 +25,40 @@ export const errorHandler = (err, req, res, next) => {
     });
   }
 
+  // Mongoose CastError (invalid ObjectId / malformed type)
+  if (err.name === 'CastError') {
+    return res.status(400).json({
+      success: false,
+      message: `Invalid value for ${err.path || 'identifier'}.`
+    });
+  }
+
+  // Mongoose Optimistic Concurrency VersionError
+  if (err.name === 'VersionError') {
+    return res.status(409).json({
+      success: false,
+      message: 'Concurrent modification detected. Please refresh and try again.'
+    });
+  }
+
+  // Multer upload errors (file size / format)
+  if (err.name === 'MulterError' || err.code === 'LIMIT_FILE_SIZE') {
+    return res.status(400).json({
+      success: false,
+      message: err.code === 'LIMIT_FILE_SIZE'
+        ? 'Uploaded file exceeds the maximum allowed size limit.'
+        : err.message
+    });
+  }
+
+  // File filter / invalid JSON body errors
+  if (err.type === 'entity.parse.failed' || err instanceof SyntaxError) {
+    return res.status(400).json({
+      success: false,
+      message: 'Malformed JSON request payload.'
+    });
+  }
+
   // JWT errors
   if (err.name === 'JsonWebTokenError') {
     return res.status(401).json({ success: false, message: 'Invalid token.' });

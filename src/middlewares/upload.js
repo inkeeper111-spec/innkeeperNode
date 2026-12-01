@@ -97,3 +97,36 @@ export const uploadStaffDocument = multer({
     cb(null, true);
   }
 });
+
+const opsUploadDir = path.join(process.cwd(), 'uploads', 'operations');
+fs.mkdirSync(opsUploadDir, { recursive: true });
+
+const opsDiskStorage = multer.diskStorage({
+  destination: (_req, _file, cb) => {
+    fs.mkdirSync(opsUploadDir, { recursive: true });
+    cb(null, opsUploadDir);
+  },
+  filename: (_req, file, cb) => {
+    const safeName = String(file.originalname || 'attachment')
+      .replace(/[^a-zA-Z0-9._-]/g, '_')
+      .slice(0, 120);
+    cb(null, `${Date.now()}_${safeName}`);
+  }
+});
+
+export const uploadModuleAttachment = multer({
+  storage: opsDiskStorage,
+  limits: { fileSize: 10 * 1024 * 1024 },
+  fileFilter: (_req, file, cb) => {
+    const ok =
+      file.mimetype?.startsWith('image/') ||
+      file.mimetype === 'application/pdf' ||
+      /\.(jpe?g|png|gif|webp|pdf)$/i.test(file.originalname || '');
+    if (!ok) {
+      const err = new Error('Only image or PDF attachments are allowed.');
+      err.statusCode = 400;
+      return cb(err);
+    }
+    cb(null, true);
+  }
+});

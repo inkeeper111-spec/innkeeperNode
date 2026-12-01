@@ -25,18 +25,55 @@ const maintenanceTicketSchema = new mongoose.Schema({
     ref: 'Room'
   },
   roomNumber: String,
+  floor: {
+    type: String,
+    default: ''
+  },
+  assetId: {
+    type: mongoose.Schema.Types.ObjectId,
+    ref: 'Asset',
+    default: null,
+    index: true
+  },
   equipmentName: {
     type: String,
     default: ''
   },
+  issueTitle: {
+    type: String,
+    trim: true,
+    default: ''
+  },
   category: {
     type: String,
-    enum: ['plumbing', 'electrical', 'hvac', 'carpentry', 'appliances', 'painting', 'other'],
-    default: 'plumbing'
+    enum: [
+      'plumbing', 'electrical', 'hvac', 'air_conditioning',
+      'carpentry', 'furniture', 'appliances', 'electronics',
+      'painting', 'cleaning', 'general_maintenance', 'other'
+    ],
+    default: 'general_maintenance'
   },
   issueDescription: {
     type: String,
     required: true
+  },
+  attachments: {
+    type: [String],
+    default: []
+  },
+  targetCompletionDate: {
+    type: Date,
+    default: null
+  },
+  preventiveScheduleId: {
+    type: mongoose.Schema.Types.ObjectId,
+    ref: 'PreventiveMaintenanceSchedule',
+    default: null
+  },
+  idempotencyKey: {
+    type: String,
+    trim: true,
+    default: undefined
   },
   priority: {
     type: String,
@@ -102,11 +139,52 @@ const maintenanceTicketSchema = new mongoose.Schema({
     type: Boolean,
     default: false
   },
+  roomOutOfOrderReason: {
+    type: String,
+    trim: true,
+    default: ''
+  },
+  roomOutOfServiceMode: {
+    type: String,
+    enum: ['', 'out_of_order', 'out_of_service'],
+    default: ''
+  },
+  verifiedBy: {
+    type: mongoose.Schema.Types.ObjectId,
+    ref: 'User',
+    default: null
+  },
+  verifiedAt: Date,
+  verificationNotes: {
+    type: String,
+    trim: true,
+    default: ''
+  },
+  reopenCount: {
+    type: Number,
+    default: 0
+  },
+  reopenReason: {
+    type: String,
+    trim: true,
+    default: ''
+  },
+  totalExpense: {
+    type: Number,
+    min: 0,
+    default: 0
+  },
   resolvedAt: Date,
-  closedAt: Date
+  closedAt: Date,
+  completedAt: Date
 }, {
   timestamps: true,
   optimisticConcurrency: true
 });
+
+maintenanceTicketSchema.index(
+  { hotelId: 1, idempotencyKey: 1 },
+  { unique: true, partialFilterExpression: { idempotencyKey: { $type: 'string' } } }
+);
 
 export const MaintenanceTicket = mongoose.models.MaintenanceTicket || mongoose.model('MaintenanceTicket', maintenanceTicketSchema);
