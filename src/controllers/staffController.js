@@ -868,9 +868,16 @@ export const recordAttendance = async (req, res, next) => {
     }
 
     const attendanceStatus = status || 'present';
+    const needsClockTimes = !['absent', 'on_leave'].includes(attendanceStatus);
+    const resolvedCheckIn = checkInTime !== undefined
+      ? String(checkInTime || '').trim()
+      : (needsClockTimes ? nowTime() : '');
+    const resolvedCheckOut = checkOutTime !== undefined
+      ? String(checkOutTime || '').trim()
+      : '';
     let attendanceNotes = notes || '';
-    if (checkOutTime && checkInTime) {
-      const hours = calcHours(checkInTime, checkOutTime);
+    if (resolvedCheckOut && resolvedCheckIn) {
+      const hours = calcHours(resolvedCheckIn, resolvedCheckOut);
       if (hours > 0 && hours < 5 && !attendanceNotes) {
         attendanceNotes = 'Early departure';
       }
@@ -880,9 +887,11 @@ export const recordAttendance = async (req, res, next) => {
       hotelId: req.hotelId,
       userId: attendanceUserId,
       date: attendanceDate,
-      checkInTime: checkInTime || (attendanceStatus === 'absent' ? '' : '09:00'),
-      checkOutTime: checkOutTime || '',
-      workingHours: calcHours(checkInTime || '09:00', checkOutTime || ''),
+      checkInTime: resolvedCheckIn,
+      checkOutTime: resolvedCheckOut,
+      checkInAt: resolvedCheckIn ? dayjs(`${dayjs(attendanceDate).format('YYYY-MM-DD')} ${resolvedCheckIn}`).toDate() : null,
+      checkOutAt: resolvedCheckOut ? dayjs(`${dayjs(attendanceDate).format('YYYY-MM-DD')} ${resolvedCheckOut}`).toDate() : null,
+      workingHours: calcHours(resolvedCheckIn, resolvedCheckOut),
       status: attendanceStatus,
       notes: attendanceNotes
     });
@@ -920,7 +929,44 @@ export const updateAttendance = async (req, res, next) => {
         message: 'Attendance cannot be edited while approved leave covers this date.'
       });
     }
-    const updates = { ...req.body };
+
+    const allowedFields = ['status', 'notes', 'checkInTime', 'checkOutTime'];
+    const updates = {};
+    for (const field of allowedFields) {
+      if (req.body[field] !== undefined) updates[field] = req.body[field];
+    }
+
+    if (updates.status && ['absent', 'on_leave'].includes(updates.status)) {
+      if (req.body.checkInTime === undefined) updates.checkInTime = '';
+      if (req.body.checkOutTime === undefined) updates.checkOutTime = '';
+    }
+
+    const nextStatus = updates.status || existing.status;
+    const needsClockTimes = !['absent', 'on_leave'].includes(nextStatus);
+    if (
+      needsClockTimes
+      && updates.status
+      && !updates.checkInTime
+      && !existing.checkInTime
+    ) {
+      updates.checkInTime = nowTime();
+    }
+
+    const nextCheckIn = updates.checkInTime !== undefined ? String(updates.checkInTime || '').trim() : existing.checkInTime;
+    const nextCheckOut = updates.checkOutTime !== undefined ? String(updates.checkOutTime || '').trim() : existing.checkOutTime;
+    updates.checkInTime = nextCheckIn;
+    updates.checkOutTime = nextCheckOut;
+    updates.workingHours = calcHours(nextCheckIn, nextCheckOut);
+    updates.checkInAt = nextCheckIn
+      ? dayjs(`${dayjs(existing.date).format('YYYY-MM-DD')} ${nextCheckIn}`).toDate()
+      : null;
+    updates.checkOutAt = nextCheckOut
+      ? dayjs(`${dayjs(existing.date).format('YYYY-MM-DD')} ${nextCheckOut}`).toDate()
+      : null;
+
+    if (nextCheckIn && nextCheckOut && updates.workingHours > 0 && updates.workingHours < 5 && !updates.notes && !existing.notes) {
+      updates.notes = 'Early departure';
+    }
 
     const record = await Attendance.findOneAndUpdate(
       { _id: req.params.id, hotelId: req.hotelId },
@@ -962,6 +1008,14 @@ export const bulkMarkAttendance = async (req, res, next) => {
       const ops = records.map((r) => {
         const leaveType = approvedLeave.get(String(r.userId));
         if (leaveType) return null;
+        const status = r.status || defaultStatus;
+        const needsClockTimes = !['absent', 'on_leave'].includes(status);
+        const checkInTime = r.checkInTime !== undefined
+          ? String(r.checkInTime || '').trim()
+          : (needsClockTimes ? nowTime() : '');
+        const checkOutTime = r.checkOutTime !== undefined
+          ? String(r.checkOutTime || '').trim()
+          : '';
         return {
         updateOne: {
           filter: { hotelId: req.hotelId, userId: r.userId, date: attendanceDate },
@@ -970,9 +1024,10 @@ export const bulkMarkAttendance = async (req, res, next) => {
               hotelId: req.hotelId,
               userId:       r.userId,
               date:         attendanceDate,
-              checkInTime:  r.checkInTime  || '09:00',
-              checkOutTime: r.checkOutTime || '',
-              status:       r.status || defaultStatus,
+              checkInTime,
+              checkOutTime,
+              workingHours: calcHours(checkInTime, checkOutTime),
+              status,
               notes:        r.notes || ''
             }
           },
@@ -989,6 +1044,8 @@ export const bulkMarkAttendance = async (req, res, next) => {
         allStaff.map((staff) => staff.userId),
         attendanceDate
       );
+      const needsClockTimes = !['absent', 'on_leave'].includes(defaultStatus);
+      const clickTime = needsClockTimes ? nowTime() : '';
       const ops = allStaff.map((s) => {
         const leaveType = approvedLeave.get(String(s.userId));
         if (leaveType) return null;
@@ -1000,7 +1057,9 @@ export const bulkMarkAttendance = async (req, res, next) => {
               hotelId: req.hotelId,
               userId: s.userId,
               date: attendanceDate,
-              checkInTime: '09:00',
+              checkInTime: clickTime,
+              checkOutTime: '',
+              workingHours: 0,
               status: defaultStatus,
               notes: ''
             }
