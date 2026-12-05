@@ -59,6 +59,17 @@ const staffProfileSchema = new mongoose.Schema({
     required: true,
     default: Date.now
   },
+  /** Default scheduled times applied when marking present (HH:mm). */
+  defaultCheckInTime: {
+    type: String,
+    default: '',
+    trim: true
+  },
+  defaultCheckOutTime: {
+    type: String,
+    default: '',
+    trim: true
+  },
   address: {
     type: String,
     default: '',

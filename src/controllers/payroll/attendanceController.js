@@ -58,17 +58,19 @@ export const getAttendanceList = async (req, res, next) => {
     if (!monthYear) {
       return res.status(400).json({ success: false, message: 'monthYear is required.' });
     }
+    const start = dayjs(`${monthYear}-01`).startOf('month');
+    const end = start.endOf('month');
+
+    // Only staff who have joined by month-end appear for this payroll month
     const profiles = await StaffProfile.find({
       hotelId: req.hotelId,
-      status: { $ne: 'terminated' }
+      status: { $ne: 'terminated' },
+      joiningDate: { $lte: end.toDate() }
     }).populate('userId', 'name email');
 
     const locks = await AttendanceLock.find({ hotelId: req.hotelId, monthYear });
     const lockSet = new Set(locks.map((l) => String(l.staffId)));
     const cutoff = await getCutoffStatus(req.hotelId, monthYear, 'attendance');
-
-    const start = dayjs(`${monthYear}-01`).startOf('month');
-    const end = start.endOf('month');
 
     const data = [];
     for (const p of profiles) {
@@ -150,16 +152,23 @@ export const updateAttendanceData = async (req, res, next) => {
     }
     await enforceLeaveQuotas(req.hotelId, staffId, monthYear, leaveCounts);
 
+    if (profile.joiningDate && dayjs(profile.joiningDate).isAfter(dayjs(`${monthYear}-01`).endOf('month'), 'day')) {
+      return res.status(400).json({
+        success: false,
+        message: 'Staff has not joined in this month. Attendance cannot be marked.'
+      });
+    }
+
     const upserted = [];
     for (const d of days) {
       const date = dayjs(d.date || d.attendanceDate);
       if (!date.isValid() || date.format('YYYY-MM') !== monthYear) continue;
 
-      // Days before joining → force LOP
-      let status = d.status;
+      // Days before joining — not employed; skip (do not mark LOP)
       if (profile.joiningDate && date.isBefore(dayjs(profile.joiningDate), 'day')) {
-        status = 'L';
+        continue;
       }
+      if (!d.status) continue;
 
       const row = await SalaryAttendance.findOneAndUpdate(
         {
@@ -172,7 +181,7 @@ export const updateAttendanceData = async (req, res, next) => {
           staffId,
           userId: profile.userId,
           attendanceDate: date.startOf('day').toDate(),
-          status,
+          status: d.status,
           notes: d.notes || ''
         },
         { upsert: true, new: true }

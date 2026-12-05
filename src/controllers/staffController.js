@@ -86,16 +86,37 @@ const normalizeEmergencyContact = (contact = {}) => ({
   phone: trim(contact.phone)
 });
 
-const assertEmploymentActive = async (hotelId, userId) => {
-  const profile = await StaffProfile.findOne({ hotelId, userId }).select('status');
+const TIME_HHMM = /^([01]\d|2[0-3]):[0-5]\d$/;
+
+const normalizeClockTime = (value) => {
+  const time = String(value || '').trim();
+  if (!time) return '';
+  if (!TIME_HHMM.test(time)) return null;
+  return time;
+};
+
+const assertEmploymentActive = async (hotelId, userId, attendanceDate) => {
+  const profile = await StaffProfile.findOne({ hotelId, userId })
+    .select('status joiningDate defaultCheckInTime defaultCheckOutTime');
   if (profile && INACTIVE_STATUSES.has(profile.status)) {
-    return `Attendance is restricted for ${profile.status.replace(/_/g, ' ')} staff.`;
+    return {
+      error: `Attendance is restricted for ${profile.status.replace(/_/g, ' ')} staff.`,
+      profile
+    };
+  }
+  if (profile?.joiningDate && attendanceDate
+    && dayjs(attendanceDate).isBefore(dayjs(profile.joiningDate), 'day')) {
+    return {
+      error: 'Staff has not joined on this date. Attendance cannot be marked.',
+      profile,
+      notJoined: true
+    };
   }
   const user = await User.findById(userId).select('isActive');
   if (user && user.isActive === false) {
-    return 'Attendance is restricted for inactive staff.';
+    return { error: 'Attendance is restricted for inactive staff.', profile };
   }
-  return null;
+  return { error: null, profile };
 };
 
 const getLeaveAdjustedAttendanceCounts = async (hotelId, userId, records, start, end) => {
@@ -315,6 +336,18 @@ export const createStaff = async (req, res, next) => {
     const joining = validateJoiningDate(joiningDate);
     if (joining.error) return res.status(400).json({ success: false, message: joining.error });
 
+    const defaultCheckInTime = normalizeClockTime(req.body.defaultCheckInTime);
+    if (defaultCheckInTime === null) {
+      return res.status(400).json({ success: false, message: 'Default check-in time must be HH:mm.' });
+    }
+    const defaultCheckOutTime = normalizeClockTime(req.body.defaultCheckOutTime);
+    if (defaultCheckOutTime === null) {
+      return res.status(400).json({ success: false, message: 'Default check-out time must be HH:mm.' });
+    }
+    if (defaultCheckInTime && defaultCheckOutTime && defaultCheckOutTime < defaultCheckInTime) {
+      return res.status(400).json({ success: false, message: 'Default check-out cannot be earlier than check-in.' });
+    }
+
     const bankError = validateBankFields(req.body.bank);
     if (bankError) return res.status(400).json({ success: false, message: bankError });
 
@@ -358,6 +391,8 @@ export const createStaff = async (req, res, next) => {
         allowances: Number(req.body.allowances || 0),
         fixedDeductions: Number(req.body.fixedDeductions || 0),
         joiningDate: joining.date,
+        defaultCheckInTime,
+        defaultCheckOutTime,
         address,
         emergencyContact: normalizeEmergencyContact(req.body.emergencyContact),
         bank: normalizeBank(req.body.bank),
@@ -493,6 +528,28 @@ export const updateStaff = async (req, res, next) => {
       const joining = validateJoiningDate(req.body.joiningDate);
       if (joining.error) return res.status(400).json({ success: false, message: joining.error });
       profile.joiningDate = joining.date;
+    }
+
+    if (req.body.defaultCheckInTime !== undefined) {
+      const defaultCheckInTime = normalizeClockTime(req.body.defaultCheckInTime);
+      if (defaultCheckInTime === null) {
+        return res.status(400).json({ success: false, message: 'Default check-in time must be HH:mm.' });
+      }
+      profile.defaultCheckInTime = defaultCheckInTime;
+    }
+    if (req.body.defaultCheckOutTime !== undefined) {
+      const defaultCheckOutTime = normalizeClockTime(req.body.defaultCheckOutTime);
+      if (defaultCheckOutTime === null) {
+        return res.status(400).json({ success: false, message: 'Default check-out time must be HH:mm.' });
+      }
+      profile.defaultCheckOutTime = defaultCheckOutTime;
+    }
+    if (
+      profile.defaultCheckInTime
+      && profile.defaultCheckOutTime
+      && profile.defaultCheckOutTime < profile.defaultCheckInTime
+    ) {
+      return res.status(400).json({ success: false, message: 'Default check-out cannot be earlier than check-in.' });
     }
 
     if (req.body.address !== undefined) {
@@ -831,12 +888,16 @@ export const recordAttendance = async (req, res, next) => {
       return res.status(404).json({ success: false, message: 'Employee not found for this hotel.' });
     }
 
-    const inactiveReason = await assertEmploymentActive(req.hotelId, attendanceUserId);
+    const attendanceDate = dayjs(date || new Date()).startOf('day').toDate();
+    const { error: inactiveReason, profile: staffProfile } = await assertEmploymentActive(
+      req.hotelId,
+      attendanceUserId,
+      attendanceDate
+    );
     if (inactiveReason) {
       return res.status(403).json({ success: false, message: inactiveReason });
     }
 
-    const attendanceDate = dayjs(date || new Date()).startOf('day').toDate();
     const approvedLeave = await getLeaveAttendanceForDate(req.hotelId, [attendanceUserId], attendanceDate);
     const leaveType = approvedLeave.get(String(attendanceUserId));
     if (leaveType) {
@@ -869,12 +930,14 @@ export const recordAttendance = async (req, res, next) => {
 
     const attendanceStatus = status || 'present';
     const needsClockTimes = !['absent', 'on_leave'].includes(attendanceStatus);
+    const profileCheckIn = String(staffProfile?.defaultCheckInTime || '').trim();
+    const profileCheckOut = String(staffProfile?.defaultCheckOutTime || '').trim();
     const resolvedCheckIn = checkInTime !== undefined
       ? String(checkInTime || '').trim()
-      : (needsClockTimes ? nowTime() : '');
+      : (needsClockTimes ? (profileCheckIn || nowTime()) : '');
     const resolvedCheckOut = checkOutTime !== undefined
       ? String(checkOutTime || '').trim()
-      : '';
+      : (needsClockTimes ? profileCheckOut : '');
     let attendanceNotes = notes || '';
     if (resolvedCheckOut && resolvedCheckIn) {
       const hours = calcHours(resolvedCheckIn, resolvedCheckOut);
@@ -921,6 +984,15 @@ export const updateAttendance = async (req, res, next) => {
     const existing = await Attendance.findOne({ _id: req.params.id, hotelId: req.hotelId });
     if (!existing) return res.status(404).json({ success: false, message: 'Attendance record not found.' });
 
+    const { error: inactiveReason, profile: staffProfile } = await assertEmploymentActive(
+      req.hotelId,
+      existing.userId,
+      existing.date
+    );
+    if (inactiveReason) {
+      return res.status(403).json({ success: false, message: inactiveReason });
+    }
+
     const approvedLeave = await getLeaveAttendanceForDate(req.hotelId, [existing.userId], existing.date);
     const leaveType = approvedLeave.get(String(existing.userId));
     if (leaveType) {
@@ -943,13 +1015,24 @@ export const updateAttendance = async (req, res, next) => {
 
     const nextStatus = updates.status || existing.status;
     const needsClockTimes = !['absent', 'on_leave'].includes(nextStatus);
+    const profileCheckIn = String(staffProfile?.defaultCheckInTime || '').trim();
+    const profileCheckOut = String(staffProfile?.defaultCheckOutTime || '').trim();
     if (
       needsClockTimes
       && updates.status
       && !updates.checkInTime
       && !existing.checkInTime
     ) {
-      updates.checkInTime = nowTime();
+      updates.checkInTime = profileCheckIn || nowTime();
+    }
+    if (
+      needsClockTimes
+      && updates.status
+      && req.body.checkOutTime === undefined
+      && !existing.checkOutTime
+      && profileCheckOut
+    ) {
+      updates.checkOutTime = profileCheckOut;
     }
 
     const nextCheckIn = updates.checkInTime !== undefined ? String(updates.checkInTime || '').trim() : existing.checkInTime;
@@ -1236,6 +1319,11 @@ export const processSalary = async (req, res, next) => {
     const skipped   = [];
 
     for (const profile of staffList) {
+      if (profile.joiningDate && dayjs(profile.joiningDate).isAfter(dayjs(targetMonth).endOf('month'), 'day')) {
+        skipped.push({ name: profile.userId.name, reason: 'Not joined in this month' });
+        continue;
+      }
+
       // Skip if already processed for this month
       const existing = await SalaryRecord.findOne({
         hotelId: req.hotelId,
@@ -1435,15 +1523,21 @@ export const checkIn = async (req, res, next) => {
       return reject(status, locationValidation.failureReason);
     }
 
-    const inactiveReason = await assertEmploymentActive(req.hotelId, req.user._id);
+    const timestamp = new Date();
+    const attendanceDate = dayjs(timestamp).startOf('day').toDate();
+    const { error: inactiveReason, profile: staffProfile } = await assertEmploymentActive(
+      req.hotelId,
+      req.user._id,
+      attendanceDate
+    );
     if (inactiveReason) {
       return reject(403, inactiveReason);
     }
 
-    const timestamp = new Date();
-    const attendanceDate = dayjs(timestamp).startOf('day').toDate();
     const time = dayjs(timestamp).format('HH:mm');
-    const late = dayjs(`${dayjs().format('YYYY-MM-DD')} ${time}`).isAfter(dayjs(`${dayjs().format('YYYY-MM-DD')} 09:15`));
+    const scheduledIn = String(staffProfile?.defaultCheckInTime || '09:15').trim() || '09:15';
+    const late = dayjs(`${dayjs().format('YYYY-MM-DD')} ${time}`)
+      .isAfter(dayjs(`${dayjs().format('YYYY-MM-DD')} ${scheduledIn}`).add(0, 'minute'));
     const existing = await Attendance.findOne({ hotelId: req.hotelId, userId: req.user._id, date: attendanceDate });
     if (existing?.checkInTime) {
       return reject(409, 'Already checked in today.');

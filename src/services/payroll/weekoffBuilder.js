@@ -28,8 +28,8 @@ export function buildWHMap({ monthYear, weekOffCategory, holidays = [], joiningD
 
   for (let d = start; d.isBefore(end) || d.isSame(end, 'day'); d = d.add(1, 'day')) {
     const key = d.format('YYYY-MM-DD');
+    // Not joined yet — omit from calendar (UI shows Not joined / disabled)
     if (joiningDate && d.isBefore(dayjs(joiningDate), 'day')) {
-      map[key] = 'L'; // pre-join = LOP (caller may override)
       continue;
     }
     if (resignationDate && d.isAfter(dayjs(resignationDate), 'day')) {
@@ -92,11 +92,13 @@ export function summarizeAttendance(rows, monthYear, joiningDate, resignationDat
   for (let day = 1; day <= daysInMonth; day += 1) {
     const d = start.date(day);
     const key = d.format('YYYY-MM-DD');
-    let status = byDate.get(key);
 
+    // Days before joining are not employment days — skip (not LOP)
     if (joiningDate && d.isBefore(dayjs(joiningDate), 'day')) {
-      status = 'L';
+      continue;
     }
+
+    let status = byDate.get(key);
     if (resignationDate && d.isAfter(dayjs(resignationDate), 'day')) {
       status = 'L';
     }

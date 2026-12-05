@@ -188,9 +188,11 @@ describe('attendance helpers', () => {
     expect(summary.lop).toBeGreaterThan(0);
   });
 
-  it('pre-join days are LOP', () => {
+  it('pre-join days are excluded (not LOP)', () => {
     const summary = summarizeAttendance([], '2026-01', '2026-01-15');
-    expect(summary.lop).toBeGreaterThanOrEqual(14);
+    // Jan 1–14 skipped; Jan 15–31 unmarked → LOP (17 days in a 31-day Jan)
+    expect(summary.lop).toBe(17);
+    expect(summary.payableDays).toBe(0);
   });
 });
 
