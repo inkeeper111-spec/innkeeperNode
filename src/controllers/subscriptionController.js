@@ -1,7 +1,7 @@
 import dayjs from 'dayjs';
 import { Hotel, Payment, Subscription, SubscriptionModule, SubscriptionSettings } from '../models/index.js';
 import { HOTEL_STATUS, PAYMENT_METHODS, SUBSCRIPTION_STATUS } from '../config/constants.js';
-import { createRazorpayOrder, verifyRazorpayPayment } from '../services/razorpayService.js';
+import { createRazorpayOrder, isRazorpayConfigured, verifyRazorpayPayment } from '../services/razorpayService.js';
 import { ensureSubscriptionCatalog } from '../services/subscriptionCatalog.js';
 import { logAudit } from '../services/auditService.js';
 
@@ -159,12 +159,19 @@ export const createSubscriptionOrder = async (req, res, next) => {
       details: { selectedModules: keys, billingCycle, moduleTotal, finalAmount },
       req
     });
+    const razorpayReady = isRazorpayConfigured();
+    // Temporary until live RAZORPAY_* keys are set: frontend skips Checkout and calls /verify with a mock payment.
+    const mockCheckout = !razorpayReady
+      || process.env.SUBSCRIPTION_DEV_ACTIVATE === 'true'
+      || String(process.env.RAZORPAY_KEY_ID || '').includes('placeholder');
+
     res.status(201).json({
       success: true,
       data: {
         order,
         subscriptionId: subscription._id,
         keyId: process.env.RAZORPAY_KEY_ID || 'rzp_test_placeholder_key_id',
+        mockCheckout,
         currency: 'INR',
         moduleTotal,
         minimumAmount: billingCycle === 'annual'
@@ -204,8 +211,8 @@ export const completeSubscriptionPayment = async ({ subscription, razorpayPaymen
     notFound.statusCode = 404;
     throw notFound;
   }
-  const hotel = await Hotel.findById(subscription.hotelId).select('registrationStatus status');
-  if (!hotel || hotel.registrationStatus !== 'approved' || hotel.status === HOTEL_STATUS.SUSPENDED) {
+  const hotel = await Hotel.findById(subscription.hotelId).select('registrationStatus status subscriptionStatus');
+  if (!hotel || !isApproved(hotel) || hotel.subscriptionStatus === SUBSCRIPTION_STATUS.SUSPENDED) {
     const conflict = new Error('Hotel registration must remain approved to activate the subscription.');
     conflict.statusCode = 409;
     throw conflict;
@@ -244,6 +251,14 @@ export const completeSubscriptionPayment = async ({ subscription, razorpayPaymen
     { hotelId: activated.hotelId, _id: { $ne: activated._id }, status: SUBSCRIPTION_STATUS.ACTIVE },
     { $set: { status: SUBSCRIPTION_STATUS.CANCELED } }
   );
+  await Subscription.updateMany(
+    {
+      hotelId: activated.hotelId,
+      _id: { $ne: activated._id },
+      status: { $in: [SUBSCRIPTION_STATUS.PENDING, SUBSCRIPTION_STATUS.PAST_DUE] }
+    },
+    { $set: { status: SUBSCRIPTION_STATUS.CANCELED, paymentStatus: 'failed' } }
+  );
   const payment = await Payment.findOneAndUpdate(
     { subscriptionId: activated._id, razorpayOrderId: activated.razorpayOrderId },
     {
@@ -263,22 +278,10 @@ export const completeSubscriptionPayment = async ({ subscription, razorpayPaymen
   if (!payment) {
     throw new Error('Subscription payment record was not found for the verified order.');
   }
-  const hotelUpdate = await Hotel.updateOne(
-    {
-      _id: activated.hotelId,
-      registrationStatus: 'approved',
-      status: { $ne: HOTEL_STATUS.SUSPENDED },
-      subscriptionStatus: { $ne: SUBSCRIPTION_STATUS.SUSPENDED }
-    },
+  await Hotel.updateOne(
+    { _id: activated.hotelId },
     { $set: { subscriptionStatus: SUBSCRIPTION_STATUS.ACTIVE, status: HOTEL_STATUS.ACTIVE } }
   );
-  if (!hotelUpdate.matchedCount) {
-    await Subscription.updateOne(
-      { _id: activated._id },
-      { $set: { status: SUBSCRIPTION_STATUS.SUSPENDED } }
-    );
-    activated.status = SUBSCRIPTION_STATUS.SUSPENDED;
-  }
   await logAudit({
     hotelId: activated.hotelId,
     userId,

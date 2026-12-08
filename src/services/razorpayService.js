@@ -8,7 +8,15 @@ const webhookSecret = process.env.RAZORPAY_WEBHOOK_SECRET || 'sample_webhook_sec
 
 let razorpayClient = null;
 
-if (keyId && keySecret && !keyId.includes('placeholder')) {
+/** True when live Razorpay credentials are present (not placeholder / sample keys). */
+export const isRazorpayConfigured = () => Boolean(
+  keyId
+  && keySecret
+  && !String(keyId).includes('placeholder')
+  && !String(keySecret).includes('placeholder')
+);
+
+if (isRazorpayConfigured()) {
   try {
     razorpayClient = new Razorpay({
       key_id: keyId,
@@ -50,7 +58,7 @@ export const createRazorpayOrder = async ({ amount, currency = 'USD', receipt, n
 };
 
 export const verifyRazorpayPayment = ({ orderId, paymentId, signature }) => {
-  if (razorpayClient && !keyId.includes('placeholder')) {
+  if (razorpayClient && isRazorpayConfigured()) {
     const generatedSignature = crypto
       .createHmac('sha256', keySecret)
       .update(`${orderId}|${paymentId}`)
@@ -60,6 +68,7 @@ export const verifyRazorpayPayment = ({ orderId, paymentId, signature }) => {
     return crypto.timingSafeEqual(Buffer.from(generatedSignature, 'hex'), Buffer.from(signature, 'hex'));
   }
 
+  // Dev / pre-key setup: accept mock verification until RAZORPAY_* keys are configured.
   return process.env.NODE_ENV !== 'production' && Boolean(orderId && paymentId && signature);
 };
 
